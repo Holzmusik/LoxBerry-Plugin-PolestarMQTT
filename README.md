@@ -5,10 +5,15 @@ Das Plugin nutzt die **inoffizielle**, per Reverse Engineering gewonnene Polesta
 ([kildahldev/unofficial-polestar-api](https://github.com/kildahldev/unofficial-polestar-api), MIT)
 und kann deshalb jederzeit brechen. Die Bibliothek lässt sich im Reiter *Update* getrennt vom Plugin aktualisieren.
 
-Kein Polestar-Logo, keine Marken: Das Plugin steht in keiner Verbindung zu Polestar, Volvo oder Loxone.
+Privates Community-Plugin: Es steht in keiner Verbindung zu Polestar, Volvo oder Loxone. Das Polestar-Emblem im
+Plugin-Icon dient nur der Kennzeichnung, siehe markenrechtlicher Hinweis in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+**Status:** noch nicht mit einem echten Fahrzeug getestet (Polestar 4 in Auslieferung). Bis dahin als Vorabversion
+veröffentlicht.
 
 ## Einrichtung
-1. Plugin installieren (Python-Umgebung und Bibliothek werden automatisch angelegt; bei zu altem System-Python lädt das Plugin ein eigenes).
+1. Plugin installieren: in LoxBerry unter *Plugin-Verwaltung* die ZIP-URL des neuesten
+   [Releases](https://github.com/Holzmusik/LoxBerry-Plugin-PolestarMQTT/releases) angeben (Python-Umgebung und Bibliothek werden automatisch angelegt; bei zu altem System-Python lädt das Plugin ein eigenes).
 2. Reiter *Einstellungen* (SecurePIN): Polestar ID und Passwort eintragen, speichern.
 3. Im Kopf der Seite **Starten**. Ohne Zugangsdaten startet die Bridge nicht.
 4. Im MQTT Gateway V2 unter *Subscriptions* die Gruppe `polestar` suchen und die gewünschten Datenpunkte anhaken
@@ -60,3 +65,5 @@ Nutzung auf eigene Gefahr.
 ## Lizenz und Herkunft
 Aufbau von Watchdog, Paket-Skript, Lebenszyklus-Skripten, Healthcheck und Web-UI folgt dem LoxBerry-Plugin
 [MG iSMART](https://github.com/mschlenstedt/LoxBerry-Plugin-MGiSMART) (Apache-2.0). Siehe `THIRD-PARTY-NOTICES.md`.
+Eigener Code: MIT, siehe [LICENSE](LICENSE). Die abgeleiteten Dateien bleiben unter Apache-2.0
+([LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt)).

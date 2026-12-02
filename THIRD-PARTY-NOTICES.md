@@ -23,3 +23,14 @@ Installed from PyPI at setup time, not bundled. MIT License, https://github.com/
 
 ## paho-mqtt, cryptography
 Installed from PyPI at setup time, not bundled.
+
+## Markenrechtlicher Hinweis: Polestar-Logo (`icons/`)
+Die Plugin-Icons (`icons/icon_*.png`) zeigen das Polestar-Emblem, ausgeschnitten aus der Datei
+[Polestar_logo_2020.svg](https://commons.wikimedia.org/wiki/File:Polestar_logo_2020.svg) auf Wikimedia Commons
+(dort urheberrechtlich als gemeinfrei, markenrechtlich als geschützt gekennzeichnet). "Polestar" sowie das
+Polestar-Logo sind Marken der **Polestar Performance AB** (Göteborg, Schweden). Die Verwendung hier dient
+**ausschließlich der Produktkennzeichnung** (dieses Plugin verbindet sich mit einem Polestar-Fahrzeug) und stellt
+**keine** Behauptung einer offiziellen Zusammenarbeit, Empfehlung oder Lizenzierung durch Polestar dar. Dieses
+Projekt ist ein privates Community-Plugin, nicht von Polestar oder Volvo entwickelt, autorisiert oder unterstützt.
+Alle Rechte am Logo verbleiben beim Markeninhaber. Bei Beanstandung durch den Markeninhaber wird das Icon umgehend
+entfernt bzw. ersetzt.
