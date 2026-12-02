@@ -85,9 +85,14 @@ if [ -x "$WATCHDOG" ] && [ -f "$CONFIGDIR/config.json" ]; then
 	if [ -e "$CONFIGDIR/bridge_stopped.cfg" ]; then
 		echo "<INFO> Stop flag is set - not starting the bridge. Configure it on the plugin page and start it there."
 	else
-		su loxberry -c "$WATCHDOG --action=restart" >/dev/null 2>&1 \
-			&& echo "<INFO> Bridge started." \
-			|| echo "<INFO> The bridge was not started. See the plugin log for the reason."
+		# NOT synchronous: the watchdog takes LoxBerry::System::lock(), which
+		# waits while any "important" system lock is held - and plugininstall
+		# itself holds "plugininstall" until this script has returned. Run in
+		# the foreground, the two waited for each other for 120 s and the
+		# bridge was not started at all. Detached (own session, no inherited
+		# output), the watchdog simply waits until the installation is done.
+		su loxberry -c "setsid $WATCHDOG --action=restart </dev/null >/dev/null 2>&1 &"
+		echo "<INFO> The bridge starts in the background as soon as the installation has finished."
 	fi
 fi
 

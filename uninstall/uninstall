@@ -14,9 +14,21 @@ WATCHDOG="$BINDIR/watchdog.pl"
 CONFIG_STASH="$ARGV5/config/plugins/.$ARGV3.upgrade"
 DATA_STASH="$ARGV5/data/plugins/.$ARGV3.upgrade"
 
+# Stopped directly, NOT via "watchdog.pl --action=stop": the watchdog takes
+# LoxBerry::System::lock(), which waits up to 120 s while plugininstall (which
+# runs this script) holds its lock. "--action=pid" needs no lock.
 if [ -x "$WATCHDOG" ]; then
-	echo "<INFO> Stopping the bridge"
-	su loxberry -c "$WATCHDOG --action=stop" >/dev/null 2>&1 || true
+	PID=$("$WATCHDOG" --action=pid 2>/dev/null | tr -dc '0-9')
+	if [ -n "$PID" ]; then
+		echo "<INFO> Stopping the bridge (PID $PID)"
+		kill -TERM "$PID" 2>/dev/null
+		i=0
+		while [ "$i" -lt 20 ] && [ -d "/proc/$PID" ]; do
+			sleep 0.25
+			i=$((i + 1))
+		done
+		[ -d "/proc/$PID" ] && kill -KILL "$PID" 2>/dev/null
+	fi
 fi
 
 # Anything still running from the plugin's directories.
