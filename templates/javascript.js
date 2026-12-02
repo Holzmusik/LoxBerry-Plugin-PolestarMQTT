@@ -24,6 +24,8 @@
 		".ps-warning{background:#fdecea;border:1px solid #d0021b;border-left:6px solid #d0021b;border-radius:5px;padding:12px 16px;margin:0 0 20px;color:#5c1210;text-shadow:none;font-size:.9rem;line-height:1.55;}" +
 		".ps-warning p{margin:0 0 8px;}.ps-warning p:last-child{margin-bottom:0;}" +
 		".ps-warning-title{font-weight:700;color:#d0021b;text-transform:uppercase;letter-spacing:.02em;}" +
+		".ps-warning-actions{text-align:right;}" +
+		".ps-warning-show{margin:0 0 14px;font-size:.85rem;}.ps-warning-show a{color:#f5a3a3;text-decoration:none;}.ps-warning-show a:hover{text-decoration:underline;}" +
 		".ps-pin{max-width:420px;margin:0 auto;padding:16px;border:1px solid var(--lb-border,#ccc);border-radius:5px;text-align:center;}" +
 		".ps-pin-row{display:flex;gap:8px;align-items:center;margin:10px 0;}.ps-pin-row .lb-input{flex:1;min-width:0;}" +
 		// Dashboard
@@ -86,6 +88,8 @@ $(function() {
 		brInterval = window.setInterval(brServiceStatus, 5000);
 	}
 
+	if (document.getElementById("ps-warning-ack")) { warnInit(); }
+
 	// Vehicle tab: reads the snapshot, so a short interval is cheap.
 	if (document.getElementById("ps-vehicles")) {
 		vehicleRefresh();
@@ -105,6 +109,39 @@ $(function() {
 		upgVersions(false);
 	}
 });
+
+// ========================================================= SECURITY NOTICE
+
+// The notice on the vehicle tab can be hidden once read. What is stored is a
+// fingerprint of its text, so a changed notice shows up again.
+var warnKey = "polestarmqtt.warning_read";
+
+function warnHash() {
+	var t = $("#ps-warning").text().replace(/\s+/g, " "), h = 5381;
+	for (var i = 0; i < t.length; i++) { h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; }
+	return String(h);
+}
+
+function warnStore(value) {
+	try { if (value) { localStorage.setItem(warnKey, value); } else { localStorage.removeItem(warnKey); } } catch (e) { /* private mode */ }
+}
+
+function warnInit() {
+	var read = null;
+	try { read = localStorage.getItem(warnKey); } catch (e) { /* private mode */ }
+	if (read && read === warnHash()) { $("#ps-warning").hide(); $("#ps-warning-show").show(); }
+	$("#ps-warning-ack").on("click", function() {
+		warnStore(warnHash());
+		$("#ps-warning").slideUp(150, function() { $("#ps-warning-show").show(); });
+		return false;
+	});
+	$("#ps-warning-show a").on("click", function() {
+		warnStore(null);
+		$("#ps-warning-show").hide();
+		$("#ps-warning").slideDown(150);
+		return false;
+	});
+}
 
 // ================================================================== HELPERS
 
