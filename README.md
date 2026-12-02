@@ -18,6 +18,11 @@ veröffentlicht.
 3. Im Kopf der Seite **Starten**. Ohne Zugangsdaten startet die Bridge nicht.
 4. Im MQTT Gateway V2 unter *Subscriptions* die Gruppe `polestar` suchen und die gewünschten Datenpunkte anhaken
    (der Gateway erkennt die Topics selbst, nichts von Hand eintragen). Der Reiter *Fahrzeug* hat dafür einen Direktlink.
+5. Optional **Fahrzeugbild**: auf polestar.com anmelden, Bestellung bzw. Fahrzeug öffnen, mit der rechten Maustaste auf
+   das Auto klicken, *Bildadresse kopieren* und unter *Einstellungen → Fahrzeugbild* einfügen. Die Fahrzeug-Seite zeigt dann
+   dein Auto in deiner Konfiguration; die Ansicht ist wählbar (Standard: schräg hinten; auch *von oben, hochkant* wie in
+   der App). Das Bild lädt der Browser direkt vom Bilddienst von Polestar (`car-images.polestar.com`, ohne Anmeldung);
+   im Plugin selbst ist kein Bild enthalten.
 
 ## Betriebsarten (Loxone -> `polestar/set/mode`)
 | Modus | Verhalten |
@@ -32,6 +37,8 @@ target_soc, amp_limit und weather gelesen. Intervalle unter 30 s werden abgelehn
 ## Topics (Präfix `polestar/`)
 - Zustand: `battery/...`, `exterior/...`, `location/...`, `availability/...`, `odometer/...` usw. Die genauen Felder liefert die
   Bibliothek; Enums erscheinen als Zahl plus `<feld>_name`, bool als 0/1.
+- Fahrzeugbild (nur wenn eingerichtet, retained): `info/image_url` (fertige Bild-URL mit gewählter Ansicht) und
+  `info/image_rotate` (0, oder 90 = im Uhrzeigersinn drehen für die hochkant Draufsicht; der Bilddienst kann nicht drehen).
 - Bridge: `status` (online/offline, LWT), `state` (unconfigured/connecting/online/auth_error/no_vehicle/error), `mode`,
   `last_poll`, `last_update`, `info/...`, `error`.
 - Befehle (nur wenn in den Einstellungen erlaubt): `cmd/lock`, `cmd/unlock` (zusätzlich eigener Schalter), `cmd/climate_start`

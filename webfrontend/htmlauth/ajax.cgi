@@ -96,10 +96,48 @@ sub br_action
 # client needed here, and no extra load on the broker.
 ##############################################################################
 
+# Vehicle picture: Polestar's render of the configured car (order page -> right
+# click on the car -> copy image address). Same rules as vehicle_image_url() in
+# polestar_bridge.py: only car-images.polestar.com, query string rebuilt.
+my $IMAGE_RE = qr{\Ahttps://car-images\.polestar\.com/[A-Za-z0-9/_.\-]+\.png\z};
+my $IMAGE_DEFAULT_ANGLE = 3;
+
+sub image_base
+{
+	my ($url) = @_;
+	$url = pt_trim($url // "");
+	$url =~ s/\?.*\z//s;
+	return ($url =~ $IMAGE_RE) ? $url : "";
+}
+
+sub image_angle
+{
+	my ($a) = @_;
+	return ($a // "") =~ /\A[0-5]\z/ ? int($a) : $IMAGE_DEFAULT_ANGLE;
+}
+
+# Built from config.json on every request: no PIN needed, the picture is not
+# secret, and it is there even before the bridge ever ran.
+sub vehicle_image
+{
+	my $c  = plugin_config();
+	my $ps = ref($c->{polestar}) eq "HASH" ? $c->{polestar} : {};
+	my $base = image_base($ps->{image_url});
+	return undef if (!length($base));
+	my $angle = image_angle($ps->{image_angle});
+	return {
+		url    => "$base?angle=$angle&w=960",
+		rotate => ($angle == 5 && ($ps->{image_rotate} // 0) eq "90") ? 90 : 0,
+	};
+}
+
 sub vehicle_status
 {
-	my $snap = snapshot();
-	return { ok => JSON::PP::true, available => JSON::PP::false } if (!$snap || ref($snap->{values}) ne "HASH");
+	my $snap  = snapshot();
+	my $image = vehicle_image();
+	if (!$snap || ref($snap->{values}) ne "HASH") {
+		return { ok => JSON::PP::true, available => JSON::PP::false, image => $image };
+	}
 	my $age = $snap->{updated} ? time() - $snap->{updated} : undef;
 	return {
 		ok          => JSON::PP::true,
@@ -107,6 +145,7 @@ sub vehicle_status
 		age         => $age,
 		lib_version => $snap->{lib_version} // "",
 		values      => $snap->{values},
+		image       => $image,
 	};
 }
 
@@ -190,6 +229,9 @@ sub config_get
 			vin            => $ps->{vin} // "",
 			allow_commands => bool($ps->{allow_commands}),
 			allow_unlock   => bool($ps->{allow_unlock}),
+			image_url      => image_base($ps->{image_url}),
+			image_angle    => image_angle($ps->{image_angle}),
+			image_rotate   => (($ps->{image_rotate} // 0) eq "90") ? 90 : 0,
 			topic_prefix   => $m->{topic_prefix} // "polestar/",
 			home_s         => $po->{home_s}         // 1800,
 			away_s         => $po->{away_s}         // 900,
@@ -225,6 +267,13 @@ sub config_set
 	return { ok => JSON::PP::false, error_key => "UI_PREFIX_INVALID" } if ($prefix =~ /[+#\s]/);
 	$prefix .= "/" if ($prefix !~ m{/\z});
 
+	# Empty = no picture. Anything else must be a car-images.polestar.com PNG.
+	my $image_raw = pt_trim($in->{image_url} // "");
+	my $image_url = image_base($image_raw);
+	return { ok => JSON::PP::false, error_key => "UI_IMAGE_INVALID" }
+		if (length($image_raw) && !length($image_url));
+	my $image_angle = image_angle($in->{image_angle});
+
 	my $c = read_config_file();
 	$c->{polestar} = {} if (ref($c->{polestar}) ne "HASH");
 	$c->{mqtt}     = {} if (ref($c->{mqtt}) ne "HASH");
@@ -235,6 +284,10 @@ sub config_set
 	$c->{polestar}{allow_commands} = bool($in->{allow_commands});
 	# Unlocking is separate and only meaningful with commands enabled.
 	$c->{polestar}{allow_unlock}   = bool($in->{allow_commands} && $in->{allow_unlock});
+	$c->{polestar}{image_url}      = $image_url;
+	$c->{polestar}{image_angle}    = $image_angle;
+	# Upright top view only makes sense for the top view (angle 5).
+	$c->{polestar}{image_rotate}   = ($image_angle == 5 && ($in->{image_rotate} // 0) eq "90") ? 90 : 0;
 
 	if (defined($in->{password}) && length($in->{password})) {
 		my $enc = encrypt_secret($in->{password});

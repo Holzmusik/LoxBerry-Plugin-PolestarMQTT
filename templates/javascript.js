@@ -42,6 +42,15 @@
 		".ps-chip.ok{background:#3d6b1d;}.ps-chip.err{background:#a3182b;}.ps-chip.warn{background:#8a5a0a;}" +
 		".ps-range{font-size:2rem;font-weight:300;}.ps-range small{font-size:1rem;opacity:.7;}" +
 		".ps-age{font-size:.8rem;opacity:.65;}" +
+		// Vehicle picture (16:9 PNG with transparent background). "rot" = top
+		// view turned upright (front up), like in the Polestar app: the box is
+		// portrait, the image inside is turned 90 degrees clockwise.
+		".ps-car{flex:1 1 340px;max-width:560px;display:flex;align-items:center;justify-content:center;}" +
+		".ps-car img{display:block;width:100%;height:auto;}" +
+		".ps-car.rot{flex:0 0 auto;width:180px;height:320px;position:relative;}" +
+		".ps-car.rot img{position:absolute;width:320px;left:50%;top:50%;transform:translate(-50%,-50%) rotate(90deg);}" +
+		".ps-car-preview{display:flex;justify-content:center;margin-top:12px;padding:14px;border-radius:14px;" +
+			"background:linear-gradient(135deg,#1d2127 0%,#2b323b 100%);}" +
 		".ps-modes{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;}" +
 		".ps-modes .lb-btn.active{background:#2b323b;border-color:#2b323b;color:#fff;}" +
 		".ps-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;margin:0 0 20px;}" +
@@ -264,9 +273,23 @@ function vChip(sel, text, kind) {
 	$(sel).text(text).removeClass("ok err warn").addClass(kind || "");
 }
 
+// Shows the car picture in box `sel` (img inside). Only touches src when it
+// changed, so the periodic refresh does not reload the image.
+function vImage(sel, image) {
+	var box = $(sel);
+	if (!image || !image.url) { box.hide(); return; }
+	var img = box.find("img");
+	if (img.attr("src") !== image.url) {
+		img.off("error").on("error", function() { box.hide(); });
+		img.attr("src", image.url);
+	}
+	box.toggleClass("rot", image.rotate === 90).css("display", "flex");
+}
+
 function vehicleRefresh() {
 	$.ajax({ url: "ajax.cgi", type: "GET", dataType: "json", data: { action: "vehicle" } })
 		.done(function(data) {
+			vImage("#ps-car", data && data.image);
 			if (!data || !data.ok || !data.available) {
 				$("#ps-cards").html('<div class="ps-empty" style="grid-column:1/-1">' + gwEsc(vText.NOTHING) + '</div>');
 				vChip("#ps-chip-state", vText.ST_UNCONF, "warn");
@@ -415,6 +438,7 @@ var setErr = {
 	UI_POLL_INVALID:    "<TMPL_VAR POLESTAR.UI_POLL_INVALID>",
 	UI_MODE_INVALID:    "<TMPL_VAR POLESTAR.UI_MODE_INVALID>",
 	UI_PREFIX_INVALID:  "<TMPL_VAR POLESTAR.UI_PREFIX_INVALID>",
+	UI_IMAGE_INVALID:   "<TMPL_VAR POLESTAR.UI_IMAGE_INVALID>",
 	UI_ENCRYPT_FAILED:  "<TMPL_VAR POLESTAR.UI_ENCRYPT_FAILED>",
 	UI_SAVE_FAILED:     "<TMPL_VAR POLESTAR.UI_SAVE_FAILED>",
 	UI_PIN_REQUIRED:    "<TMPL_VAR POLESTAR.UI_PIN_REQUIRED>",
@@ -463,7 +487,26 @@ function setLoad() {
 			setCmdChanged();
 			$("#set-prefix").val(c.topic_prefix || "polestar/");
 			$("#set-loglevel").text(data.log_level || "");
+			$("#set-imageurl").val(c.image_url || "");
+			$("#set-imageangle").val(c.image_angle == 5 && c.image_rotate == 90 ? "5r" : String(c.image_angle == null ? 3 : c.image_angle));
+			setImagePreview();
 		});
+}
+
+// Same rule as on the server: only car-images.polestar.com PNGs; the query
+// string of a pasted address is dropped and rebuilt with the chosen angle.
+function setImageBase() {
+	var url = $.trim($("#set-imageurl").val() || "").split("?")[0];
+	return /^https:\/\/car-images\.polestar\.com\/[A-Za-z0-9\/_.\-]+\.png$/.test(url) ? url : "";
+}
+
+function setImagePreview() {
+	var base = setImageBase();
+	var sel = $("#set-imageangle").val() || "3";
+	if (!base) { $("#set-imagepreview").hide(); return; }
+	var angle = sel === "5r" ? 5 : parseInt(sel, 10);
+	$("#set-imagepreview").css("display", "flex");
+	vImage("#set-imagecar", { url: base + "?angle=" + angle + "&w=960", rotate: sel === "5r" ? 90 : 0 });
 }
 
 function setSave() {
@@ -478,7 +521,10 @@ function setSave() {
 		full_refresh_s: $("#set-full").val(),
 		allow_commands: $("#set-allowcommands").prop("checked"),
 		allow_unlock:   $("#set-allowunlock").prop("checked"),
-		topic_prefix:   $("#set-prefix").val()
+		topic_prefix:   $("#set-prefix").val(),
+		image_url:      $("#set-imageurl").val(),
+		image_angle:    $("#set-imageangle").val() === "5r" ? "5" : $("#set-imageangle").val(),
+		image_rotate:   $("#set-imageangle").val() === "5r" ? "90" : "0"
 	};
 
 	gwStatusLine("#set-savinghint", setMsg.SAVING, "info");

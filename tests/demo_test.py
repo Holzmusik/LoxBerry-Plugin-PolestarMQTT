@@ -165,11 +165,35 @@ async def test_error_cleared_when_online():
     assert ("error", "") in pub.sent, pub.sent
 
 
+def test_vehicle_image_url():
+    base = "https://car-images.polestar.com/815/2027/summary-transparent/XCOMFO/PA/1/default.png"
+    url = lambda **ps: pb.vehicle_image_url({"polestar": ps})
+    assert url(image_url=base + "?angle=2&w=1920", image_angle=5) == base + "?angle=5&w=960"
+    assert url(image_url=base) == base + "?angle=3&w=960"            # default: rear three-quarter
+    assert url(image_url=base, image_angle=9) == base + "?angle=3&w=960"
+    assert url(image_url="https://evil.example/x.png") == ""
+    assert url(image_url="javascript:alert(1)") == ""
+    assert url(image_url="") == ""
+    rot = lambda **ps: pb.vehicle_image_rotate({"polestar": ps})
+    assert rot(image_angle=5, image_rotate=90) == 90
+    assert rot(image_angle=3, image_rotate=90) == 0                   # only the top view turns
+
+
+def test_retained_values_resent_on_connect():
+    pub = pb.MqttPublisher(pb.load_config(NO_CONFIG), NO_CONFIG)
+    pub.publish("mode", "away", retain=True)        # before any connection: kept
+    pub.publish("battery/charge_level", 50)         # not retained: not kept
+    pub.publish("info/image_url", "x", retain=True)
+    pub.publish("info/image_url", "", retain=True)  # empty = deleted
+    assert pub._retained == {"mode": "away"}, pub._retained
+
+
 def main() -> int:
     import contextlib
     import io
     tests = [test_command_outcome, test_demo_run, test_refused_command_is_not_ok,
-             test_unsupported_slow_section_is_suspended, test_error_cleared_when_online]
+             test_unsupported_slow_section_is_suspended, test_error_cleared_when_online,
+             test_vehicle_image_url, test_retained_values_resent_on_connect]
     failed = 0
     for t in tests:
         try:

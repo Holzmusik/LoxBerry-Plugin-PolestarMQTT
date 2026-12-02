@@ -112,6 +112,36 @@
 	</div>
 </details>
 
+<details class="lb-collapsible" open>
+	<summary style="font-size:1.15em; font-weight:700;"><TMPL_VAR POLESTAR.SET_SECTION_IMAGE></summary>
+	<div class="lb-collapsible-content">
+		<p class="ps-hint"><TMPL_VAR POLESTAR.SET_IMAGE_HINT></p>
+
+		<div class="lb-form-row">
+			<label class="lb-form-label" for="set-imageurl"><TMPL_VAR POLESTAR.SET_IMAGE_URL></label>
+			<div class="lb-form-field"><input class="lb-input" type="text" id="set-imageurl" autocomplete="off" placeholder="https://car-images.polestar.com/…/default.png" oninput="setImagePreview();"></div>
+			<div class="lb-form-help"><TMPL_VAR POLESTAR.SET_IMAGE_URL_HELP></div>
+		</div>
+
+		<div class="lb-form-row">
+			<label class="lb-form-label" for="set-imageangle"><TMPL_VAR POLESTAR.SET_IMAGE_ANGLE></label>
+			<div class="lb-form-field">
+				<select class="lb-input" id="set-imageangle" onchange="setImagePreview();">
+					<option value="3"><TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_3></option>
+					<option value="1"><TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_1></option>
+					<option value="0"><TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_0></option>
+					<option value="2"><TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_2></option>
+					<option value="4"><TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_4></option>
+					<option value="5"><TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_5></option>
+					<option value="5r"><TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_5R></option>
+				</select>
+			</div>
+		</div>
+
+		<div class="ps-car-preview" id="set-imagepreview" style="display:none"><div class="ps-car" id="set-imagecar"><img alt="" referrerpolicy="no-referrer"></div></div>
+	</div>
+</details>
+
 <details class="lb-collapsible">
 	<summary style="font-size:1.15em; font-weight:700;"><TMPL_VAR POLESTAR.SET_SECTION_MQTT></summary>
 	<div class="lb-collapsible-content">

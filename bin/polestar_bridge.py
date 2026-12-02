@@ -32,8 +32,10 @@ import enum
 import json
 import logging
 import os
+import re
 import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -43,7 +45,8 @@ LBHOME = Path(os.environ.get("LBHOMEDIR", "/opt/loxberry"))
 DEFAULT_CONFIG_PATH = LBHOME / "config/plugins/polestarmqtt/config.json"
 
 DEFAULT_CONFIG = {
-    "polestar": {"email": "", "password": "", "vin": "", "allow_commands": False, "allow_unlock": False},
+    "polestar": {"email": "", "password": "", "vin": "", "allow_commands": False, "allow_unlock": False,
+                 "image_url": "", "image_angle": 3, "image_rotate": 0},
     "mqtt": {"use_local_broker": True, "host": "", "port": 1883, "username": "", "password": "",
              "topic_prefix": "polestar/", "client_id": "polestarmqtt"},
     "polling": {"home_s": 1800, "away_s": 900, "charging_s": 300, "full_refresh_s": 3600},
@@ -90,6 +93,39 @@ SLOW_RETRY_S = 86400
 # command left the cloud, the car confirms later through the regular state.
 INVOCATION_OK = {"SENT", "DELIVERED", "SUCCESS"}
 RESPONSE_STATUS_OK = {"SUCCESS", "WARNING"}
+
+
+# Vehicle picture: Polestar's own render of the configured car, as shown on the
+# order page (right click on the car -> copy image address). Only that service
+# is accepted; the query string is dropped and rebuilt with the chosen angle.
+IMAGE_URL_RE = re.compile(r"\Ahttps://car-images\.polestar\.com/[A-Za-z0-9/_.\-]+\.png\Z")
+IMAGE_ANGLES = range(0, 6)  # 0 side, 1 front 3/4, 2 front, 3 rear 3/4, 4 rear, 5 top
+IMAGE_DEFAULT_ANGLE = 3
+IMAGE_WIDTH = 960
+
+
+def vehicle_image_url(cfg: dict) -> str:
+    ps = cfg.get("polestar") or {}
+    base = str(ps.get("image_url") or "").strip().split("?", 1)[0]
+    if not IMAGE_URL_RE.match(base):
+        return ""
+    try:
+        angle = int(ps.get("image_angle", IMAGE_DEFAULT_ANGLE))
+    except (TypeError, ValueError):
+        angle = IMAGE_DEFAULT_ANGLE
+    if angle not in IMAGE_ANGLES:
+        angle = IMAGE_DEFAULT_ANGLE
+    return f"{base}?angle={angle}&w={IMAGE_WIDTH}"
+
+
+def vehicle_image_rotate(cfg: dict) -> int:
+    """Clockwise rotation for displays: 90 = top view upright (front up), as in the app.
+
+    The image service cannot rotate; the display does it. Only meaningful for
+    the top view (angle 5).
+    """
+    ps = cfg.get("polestar") or {}
+    return 90 if str(ps.get("image_rotate", 0)) == "90" and str(ps.get("image_angle")) == "5" else 0
 
 
 def command_outcome(resp) -> tuple[bool, str, str]:
@@ -239,6 +275,11 @@ class MqttPublisher:
         self.cfg = cfg
         self.config_path = config_path
         self.client = None
+        # Retained values, sent again on every (re)connect: paho drops QoS-0
+        # messages published while not connected (e.g. right after the start),
+        # and a restarted broker may have lost them.
+        self._retained: dict[str, str] = {}
+        self._lock = threading.Lock()
 
     def start(self, handler) -> None:
         import paho.mqtt.client as mqtt
@@ -259,6 +300,10 @@ class MqttPublisher:
             cl.subscribe(prefix + "set/#")
             cl.subscribe(prefix + "cmd/#")
             cl.publish(prefix + "status", "online", retain=True)
+            with self._lock:
+                pending = list(self._retained.items())
+            for sub, val in pending:
+                cl.publish(prefix + sub, val, retain=True)
 
         c.on_connect = on_connect
         c.on_message = lambda _c, _u, m: handler(m.topic, m.payload.decode(errors="replace").strip())
@@ -268,8 +313,15 @@ class MqttPublisher:
         self.client = c
 
     def publish(self, sub: str, value, retain: bool = False) -> None:
+        text = fmt(value)
+        if retain:
+            with self._lock:
+                if text == "":
+                    self._retained.pop(sub, None)  # an empty retained message deletes the topic
+                else:
+                    self._retained[sub] = text
         if self.client:
-            self.client.publish(self.prefix + sub, fmt(value), retain=retain)
+            self.client.publish(self.prefix + sub, text, retain=retain)
 
     def stop(self) -> None:
         if self.client:
@@ -542,6 +594,13 @@ class Bridge:
         self.pub.start(self.handle_message_threadsafe)
         self.emit("mode", self.mode, retain=True)
         self.emit("info/lib_version", lib_version(), retain=True)
+        image = vehicle_image_url(self.cfg)
+        if image:
+            self.emit("info/image_url", image, retain=True)
+            self.emit("info/image_rotate", vehicle_image_rotate(self.cfg), retain=True)
+        else:
+            self.clear("info/image_url")
+            self.clear("info/image_rotate")
         snap_task = asyncio.create_task(self._snapshot_loop(), name="snapshot")
         backoff = 15
         try:

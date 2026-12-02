@@ -4,7 +4,10 @@
     "password": "",
     "vin": "",
     "allow_commands": false,
-    "allow_unlock": false
+    "allow_unlock": false,
+    "image_url": "",
+    "image_angle": 3,
+    "image_rotate": 0
   },
   "mqtt": {
     "use_local_broker": true,
