@@ -69,6 +69,10 @@ VIN_RE = re.compile(r"\A[A-HJ-NPR-Z0-9]{17}\Z")
 # Account-level topics directly below the prefix: no vehicle may be called so.
 RESERVED_IDS = frozenset({"set", "cmd", "info", "status", "state", "error", "vehicles", "cmd_result", "mode"})
 # Retained topics of the single-vehicle layout before 0.4.0; deleted at start.
+# Retained topics below <prefix><id>/: deleted when an id is no longer used
+# (renamed, removed, or an automatic carN that is gone from the account).
+VEHICLE_RETAINED = ("state", "mode", "info/vin", "info/model", "info/model_year",
+                    "info/image_url", "info/image_rotate")
 LEGACY_RETAINED = ("mode", "info/vin", "info/model", "info/model_year", "info/image_url", "info/image_rotate")
 MODE_ALIASES = {"0": "away", "1": "home", "2": "charging"}
 
@@ -358,6 +362,7 @@ class MqttPublisher:
             log.info("MQTT verbunden (%s:%s) rc=%s", b["host"], b["port"], rc)
             cl.subscribe(prefix + "set/#")
             cl.subscribe(prefix + "cmd/#")
+            cl.subscribe(prefix + "+/state")   # retained: which vehicle ids the broker still holds
             cl.publish(prefix + "status", "online", retain=True)
             with self._lock:
                 pending = list(self._retained.items())
@@ -688,6 +693,10 @@ class Bridge:
         self._dirty = False
         rd = os.environ.get("POLESTARMQTT_RUNDIR")
         self.snapshot_file = Path(rd) / "state.json" if rd else None
+        # Vehicle ids that still have a retained <id>/state on the broker, and
+        # the ids in use once that is known (None until then).
+        self.seen_ids: set[str] = set()
+        self.known_ids: set[str] | None = None
 
     def emit(self, sub: str, value, retain: bool = False) -> None:
         self.pub.publish(sub, value, retain)
@@ -742,6 +751,26 @@ class Bridge:
             w.entry = e
             w.announce()
 
+    def forget(self, vid: str) -> None:
+        """Remove a vehicle id that is no longer in use: retained topics and UI values."""
+        log.info("%s: Kennung nicht mehr verwendet, Topics werden gelöscht", vid)
+        self.workers.pop(vid, None)
+        self.seen_ids.discard(vid)
+        for sub in VEHICLE_RETAINED:
+            self.clear(f"{vid}/{sub}")
+        for key in [k for k in self.snapshot if k.startswith(vid + "/")]:
+            del self.snapshot[key]
+            self._dirty = True
+
+    def prune(self, keep: set[str]) -> None:
+        """Called once the vehicles are known: everything else goes."""
+        self.known_ids = set(keep)
+        stale = (self.seen_ids | set(self.workers)) - self.known_ids
+        for vid in sorted(stale):
+            w = self.workers.get(vid)
+            if w is None or w.vehicle is None:
+                self.forget(vid)
+
     # -- incoming MQTT (called from paho thread) --
     def handle_message_threadsafe(self, topic: str, payload: str) -> None:
         if self.loop:
@@ -750,6 +779,17 @@ class Bridge:
     def handle_message(self, topic: str, payload: str) -> None:
         sub = topic[len(self.pub.prefix):] if topic.startswith(self.pub.prefix) else topic
         parts = sub.split("/")
+        if len(parts) == 2 and parts[1] == "state":  # retained state of a vehicle id
+            vid = parts[0]
+            if not VEHICLE_ID_RE.fullmatch(vid) or vid in RESERVED_IDS:
+                return
+            if not payload:
+                self.seen_ids.discard(vid)
+            elif vid not in self.workers:
+                self.seen_ids.add(vid)
+                if self.known_ids is not None and vid not in self.known_ids:
+                    self.forget(vid)
+            return
         if sub == "set/mode":                       # all vehicles
             for w in self.workers.values():
                 w.set_mode(payload)
@@ -802,6 +842,7 @@ class Bridge:
                         backoff = max(backoff, 900)
                     elif kind == "NoVehicle":
                         self.state("no_vehicle")
+                        self.prune({e["id"] for e in self.cfg["vehicles"]})
                         backoff = max(backoff, 300)
                     else:
                         self.state("error")
@@ -810,6 +851,8 @@ class Bridge:
                     backoff = min(backoff * 2, 1800)
                     self.cfg = load_config(self.config_path)
                     self.sync_workers()
+                    if kind == "NoVehicle":   # the account is known to be empty
+                        self.prune({e["id"] for e in self.cfg["vehicles"]})
         finally:
             snap_task.cancel()
             self.write_snapshot()
@@ -821,7 +864,9 @@ class Bridge:
         configured = {e["id"] for e in self.cfg["vehicles"]}
         tasks: list[asyncio.Task] = []
         listing = []
-        for vid, car in assign_vehicles(self.cfg["vehicles"], cars).items():
+        assigned = assign_vehicles(self.cfg["vehicles"], cars)
+        self.prune(set(assigned))
+        for vid, car in assigned.items():
             w = self.worker(vid)
             if car is None:
                 log.warning("%s: konfiguriertes Fahrzeug nicht im Polestar-Konto", vid)

@@ -36,6 +36,8 @@ Jedes Fahrzeug hat eine eigene Topic-Ebene `polestar/<kennung>/…`, auch wenn e
 Bei mehreren Fahrzeugen VINs eintragen, sonst hängt die Zuordnung an der Reihenfolge von Polestar.
 Höchstens 5 Fahrzeuge. Einstellungen von Versionen vor 0.4.0 (eine VIN und ein Bild) werden automatisch zum
 Fahrzeug `car1`; die alten Topics direkt unter `polestar/` löscht die Bridge beim Start.
+Wird eine Kennung umbenannt oder entfernt (oder verschwindet ein automatisches `carN` aus dem Konto), löscht die Bridge
+nach dem Neustart deren gespeicherte Topics (`<kennung>/state`, `mode`, `info/...`), sobald sie die Fahrzeuge des Kontos kennt.
 
 ## Betriebsarten (Loxone -> `polestar/<kennung>/set/mode`, oder `polestar/set/mode` für alle)
 | Modus | Verhalten |

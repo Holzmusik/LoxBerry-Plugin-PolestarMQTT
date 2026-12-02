@@ -11,6 +11,7 @@ the library's (checked against unofficial-polestar-api 0.3.3).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import enum
 import importlib.util
 import json
@@ -272,12 +273,63 @@ def test_retained_values_resent_on_connect():
     assert pub._retained == {"car1/mode": "away"}, pub._retained
 
 
+async def _run_briefly(bridge, before=None):
+    task = asyncio.create_task(bridge.run())
+    await asyncio.sleep(0.05)
+    if before:
+        before()
+    await asyncio.sleep(0.5)
+    bridge.request_stop()
+    await task
+
+
+async def test_renamed_vehicle_topics_are_deleted():
+    # "first" from an earlier run still sits on the broker; the user renamed it to p4.
+    # (The demo account has two cars: p4 gets the first, car1 the second.)
+    bridge, pub = make_bridge(vehicles=[{"id": "p4"}])
+    await _run_briefly(bridge, lambda: bridge.handle_message("polestar/first/state", "online"))
+    assert "first" not in bridge.workers
+    for sub in pb.VEHICLE_RETAINED:
+        assert (f"first/{sub}", "") in pub.sent, sub
+    assert not any(k.startswith("first/") for k in bridge.snapshot), bridge.snapshot
+    # Vehicles that are in use are untouched, a late retained message is handled too.
+    assert ("p4/state", "") not in pub.sent and ("car1/state", "") not in pub.sent
+    bridge.handle_message("polestar/old/state", "offline")
+    assert ("old/mode", "") in pub.sent
+
+
+async def test_stale_ids_deleted_when_account_is_empty():
+    @contextlib.asynccontextmanager
+    async def no_cars(cfg, path):
+        yield []
+    bridge, pub = make_bridge(vehicles=[{"id": "polestar4-suv"}])
+    bridge.opener = no_cars
+    real_load, pb.load_config = pb.load_config, lambda path: bridge.cfg  # the reload after the error
+    bridge.handle_message("polestar/car1/state", "offline")
+    task = asyncio.create_task(bridge.run())
+    await asyncio.sleep(0.3)
+    bridge.request_stop()
+    await task
+    pb.load_config = real_load
+    assert ("car1/state", "") in pub.sent and ("car1/mode", "") in pub.sent
+    assert ("polestar4-suv/state", "") not in pub.sent
+    assert set(bridge.workers) == {"polestar4-suv"}
+
+
+async def test_unknown_ids_kept_until_vehicles_are_known():
+    # Before the account was read (e.g. login failing), nothing is deleted.
+    bridge, pub = make_bridge(vehicles=[{"id": "p4"}])
+    bridge.handle_message("polestar/car1/state", "online")
+    assert ("car1/state", "") not in pub.sent and "car1" in bridge.seen_ids
+
+
 TESTS = [test_command_outcome, test_assign_vehicles, test_clean_and_migrate_config,
          test_demo_run_two_vehicles, test_global_mode_and_single_vehicle_cmd,
          test_command_for_offline_vehicle_is_not_queued, test_refused_command_is_not_ok,
          test_unsupported_slow_section_is_suspended, test_error_cleared_when_online,
          test_picture_published_before_the_car_is_known, test_vehicle_image_url,
-         test_retained_values_resent_on_connect]
+         test_retained_values_resent_on_connect, test_renamed_vehicle_topics_are_deleted,
+         test_stale_ids_deleted_when_account_is_empty, test_unknown_ids_kept_until_vehicles_are_known]
 
 
 def main() -> int:
