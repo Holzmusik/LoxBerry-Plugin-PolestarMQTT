@@ -24,7 +24,11 @@
 		".ps-warning{background:#fdecea;border:1px solid #d0021b;border-left:6px solid #d0021b;border-radius:5px;padding:12px 16px;margin:0 0 20px;color:#5c1210;text-shadow:none;font-size:.9rem;line-height:1.55;}" +
 		".ps-warning p{margin:0 0 8px;}.ps-warning p:last-child{margin-bottom:0;}" +
 		".ps-warning-title{font-weight:700;color:#d0021b;text-transform:uppercase;letter-spacing:.02em;}" +
-		".ps-warning-actions{text-align:right;}" +
+		// Own button style: the theme's lb-btn is light-on-transparent in dark mode, invisible on the pink box.
+		".ps-warning .ps-warning-actions{text-align:right;margin:4px 0 0;}" +
+		".ps-warning a.ps-warning-ack{display:inline-block;padding:5px 14px;border:1px solid #d0021b;border-radius:5px;background:#fff;" +
+			"color:#d0021b;font-weight:600;font-size:.85rem;line-height:1.3;text-decoration:none;text-shadow:none;cursor:pointer;}" +
+		".ps-warning a.ps-warning-ack:hover{background:#d0021b;color:#fff;}" +
 		".ps-warning-show{margin:0 0 14px;font-size:.85rem;}.ps-warning-show a{color:#f5a3a3;text-decoration:none;}.ps-warning-show a:hover{text-decoration:underline;}" +
 		".ps-pin{max-width:420px;margin:0 auto;padding:16px;border:1px solid var(--lb-border,#ccc);border-radius:5px;text-align:center;}" +
 		".ps-pin-row{display:flex;gap:8px;align-items:center;margin:10px 0;}.ps-pin-row .lb-input{flex:1;min-width:0;}" +
