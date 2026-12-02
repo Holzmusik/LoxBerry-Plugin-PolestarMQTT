@@ -152,11 +152,24 @@ async def test_unsupported_slow_section_is_suspended():
     assert calls["amp"] == pb.SLOW_MAX_FAILS + 1, calls
 
 
+async def test_error_cleared_when_online():
+    bridge, pub = make_bridge()
+    # A previous session failed (e.g. no vehicle in the account yet).
+    bridge.emit("error", "NoVehicle: kein Fahrzeug im Polestar-Konto", retain=True)
+    task = asyncio.create_task(bridge.run())
+    await asyncio.sleep(0.5)
+    bridge.request_stop()
+    await task
+    assert "error" not in bridge.snapshot, bridge.snapshot
+    # The empty retained message deletes the topic on the broker.
+    assert ("error", "") in pub.sent, pub.sent
+
+
 def main() -> int:
     import contextlib
     import io
     tests = [test_command_outcome, test_demo_run, test_refused_command_is_not_ok,
-             test_unsupported_slow_section_is_suspended]
+             test_unsupported_slow_section_is_suspended, test_error_cleared_when_online]
     failed = 0
     for t in tests:
         try:

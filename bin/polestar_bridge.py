@@ -355,6 +355,16 @@ class Bridge:
         self.snapshot[sub] = fmt(value)
         self._dirty = True
 
+    def clear(self, sub: str) -> None:
+        """Remove a retained topic: an empty retained message deletes it on the broker.
+
+        Always sent, not only when the snapshot knows the topic: after a restart
+        the snapshot is empty, but the broker still holds the old retained value.
+        """
+        self.pub.publish(sub, "", retain=True)
+        if self.snapshot.pop(sub, None) is not None:
+            self._dirty = True
+
     def write_snapshot(self) -> None:
         if not self.snapshot_file or not self._dirty:
             return
@@ -551,7 +561,8 @@ class Bridge:
                         self.emit("info/model", getattr(vehicle, "model_name", "") or "", retain=True)
                         self.emit("info/model_year", getattr(vehicle, "model_year", "") or "", retain=True)
                         self.state("online")
-                        tasks = [asyncio.create_task(self._poll_loop(), name="poll"),
+                        self.clear("error")  # the last session's error is history now
+                        tasks =[asyncio.create_task(self._poll_loop(), name="poll"),
                                  asyncio.create_task(self._cmd_loop(), name="cmd")]
                         self._apply_streams()
                         try:
