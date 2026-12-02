@@ -58,7 +58,20 @@
 		".ps-card h3{margin:0 0 8px;font-size:.8rem;text-transform:uppercase;letter-spacing:.06em;color:var(--lb-text-muted);}" +
 		".ps-row{display:flex;justify-content:space-between;gap:12px;padding:3px 0;border-bottom:1px dashed rgba(128,128,128,.2);font-size:.9rem;}" +
 		".ps-row:last-child{border-bottom:0;}.ps-k{color:var(--lb-text-muted);}.ps-v{font-family:var(--lb-font-mono);text-align:right;word-break:break-all;}" +
-		".ps-empty{text-align:center;color:var(--lb-text-muted);padding:20px;}";
+		".ps-empty{text-align:center;color:var(--lb-text-muted);padding:20px;}" +
+		// Account line and one block per vehicle.
+		".ps-account{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 16px;margin:0 0 14px;border-radius:10px;" +
+			"background:linear-gradient(135deg,#1d2127 0%,#2b323b 100%);color:#f2f4f6;text-shadow:none;font-size:.9rem;}" +
+		".ps-account-label{font-weight:700;}.ps-account-err{opacity:.85;}.ps-account-lib{margin-left:auto;opacity:.6;font-size:.8rem;}" +
+		".ps-veh{margin:0 0 28px;}.ps-veh .ps-hero{margin-bottom:10px;}" +
+		".ps-veh-title{display:flex;align-items:center;gap:8px;font-size:1.05rem;font-weight:600;}" +
+		".ps-veh-id{font-family:var(--lb-font-mono);font-size:.75rem;font-weight:400;opacity:.7;padding:1px 7px;border:1px solid rgba(255,255,255,.3);border-radius:4px;}" +
+		".ps-mode-hint{text-align:center;}.ps-all{margin-top:10px;}" +
+		// Settings: vehicle editor
+		".ps-vrow{border:1px solid var(--lb-border,#ddd);border-radius:10px;padding:10px 14px;margin:0 0 12px;}" +
+		".ps-vrow-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;}" +
+		".ps-found{border:1px dashed var(--lb-border,#bbb);border-radius:8px;padding:8px 12px;margin:0 0 12px;font-size:.9rem;}" +
+		".ps-found-title{font-weight:700;margin-bottom:4px;}.ps-found-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:3px 0;}";
 	var style = document.createElement("style");
 	style.textContent = css;
 	document.head.appendChild(style);
@@ -74,7 +87,7 @@ $(function() {
 	}
 
 	// Vehicle tab: reads the snapshot, so a short interval is cheap.
-	if (document.getElementById("ps-cards")) {
+	if (document.getElementById("ps-vehicles")) {
 		vehicleRefresh();
 		window.setInterval(vehicleRefresh, 10000);
 	}
@@ -210,7 +223,7 @@ function brPollRunning(attempt) {
 function brFinishAction() {
 	brSetBusy(false);
 	brInterval = window.setInterval(brServiceStatus, 5000);
-	if (document.getElementById("ps-cards")) { vehicleRefresh(); }
+	if (document.getElementById("ps-vehicles")) { vehicleRefresh(); }
 }
 
 function brSetBusy(on) {
@@ -236,10 +249,15 @@ var vText = {
 	MODE_CHG:  "<TMPL_VAR POLESTAR.MODE_CHARGING>",
 	MODE_SET:  "<TMPL_VAR POLESTAR.MODE_SET_OK>",
 	MODE_FAIL: "<TMPL_VAR POLESTAR.MODE_SET_FAILED>",
-	PIN_ASK:   "<TMPL_VAR POLESTAR.PIN_ENTER_SHORT>"
+	PIN_ASK:   "<TMPL_VAR POLESTAR.PIN_ENTER_SHORT>",
+	ALL_VALUES:  "<TMPL_VAR POLESTAR.VEH_ALL_VALUES>",
+	LIB:         "<TMPL_VAR POLESTAR.VEH_LIB>",
+	ST_OFFLINE:  "<TMPL_VAR POLESTAR.STATE_OFFLINE>",
+	ST_NOTFOUND: "<TMPL_VAR POLESTAR.STATE_NOT_FOUND>"
 };
 
-var vSkip = { state: 1, mode: 1 };
+// Per-vehicle keys that have their own place in the block, not in the cards.
+var vSkip = { state: 1, mode: 1, last_poll: 1, last_update: 1, "info/image_url": 1, "info/image_rotate": 1 };
 
 function vHuman(key) {
 	return key.replace(/_/g, " ").replace(/\b\w/g, function(c) { return c.toUpperCase(); });
@@ -261,22 +279,22 @@ function vNum(v) {
 	return isNaN(n) ? null : n;
 }
 
-function vSetRing(percent) {
+function vSetRing(block, percent) {
 	var circ = 326.7;
 	var p = Math.max(0, Math.min(100, percent));
-	var fg = document.getElementById("ps-ring-fg");
+	var fg = block.find(".ps-ring-fg")[0];
 	fg.style.strokeDashoffset = circ * (1 - p / 100);
 	fg.style.stroke = p <= 15 ? "#e0584a" : (p <= 30 ? "#e8a33d" : "#9ad04c");
 }
 
-function vChip(sel, text, kind) {
-	$(sel).text(text).removeClass("ok err warn").addClass(kind || "");
+function vChip(el, text, kind) {
+	$(el).text(text).removeClass("ok err warn").addClass(kind || "");
 }
 
-// Shows the car picture in box `sel` (img inside). Only touches src when it
-// changed, so the periodic refresh does not reload the image.
-function vImage(sel, image) {
-	var box = $(sel);
+// Shows the car picture in `box` (an element or selector with an img inside).
+// Only touches src when it changed, so the periodic refresh does not reload it.
+function vImage(box, image) {
+	box = $(box);
 	if (!image || !image.url) { box.hide(); return; }
 	var img = box.find("img");
 	if (img.attr("src") !== image.url) {
@@ -286,52 +304,132 @@ function vImage(sel, image) {
 	box.toggleClass("rot", image.rotate === 90).css("display", "flex");
 }
 
+// [text, chip class, online?] for the account state.
+function vAccountState(s) {
+	var m = { online: [vText.ST_ONLINE, "ok", true], connecting: [vText.ST_CONN, "warn"],
+		auth_error: [vText.ST_AUTH, "err"], no_vehicle: [vText.ST_NOVEH, "warn"],
+		error: [vText.ST_ERR, "err"], unconfigured: [vText.ST_UNCONF, "warn"] };
+	return m[s] || [s || vText.ST_UNCONF, "warn"];
+}
+
+// Vehicle ids in a stable order: configured ones first (settings order), then
+// what the bridge found or still knows from this run.
+function vIds(data, v) {
+	var ids = (data.configured || []).slice();
+	var add = function(id) { if (id && ids.indexOf(id) < 0) { ids.push(id); } };
+	try { JSON.parse(v.vehicles || "[]").forEach(function(x) { add(x && x.id); }); } catch (e) { /* not yet */ }
+	Object.keys(v).sort().forEach(function(k) {
+		var m = /^([a-z0-9][a-z0-9_-]*)\/state$/.exec(k);
+		if (m) { add(m[1]); }
+	});
+	return ids;
+}
+
+function vBlockHtml(id) {
+	var btn = function(mode, label) {
+		return '<button type="button" class="lb-btn" data-mode="' + mode + '">' + gwEsc(label) + '</button>';
+	};
+	return '<div class="ps-veh" data-vid="' + gwEsc(id) + '">' +
+		'<div class="ps-hero">' +
+			// Polestar's render of the car, loaded by the browser straight from
+			// car-images.polestar.com; set per vehicle on the Settings tab.
+			'<div class="ps-car" style="display:none"><img alt="" referrerpolicy="no-referrer"></div>' +
+			'<div class="ps-ring"><svg viewBox="0 0 120 120" aria-hidden="true">' +
+				'<circle class="ps-ring-bg" cx="60" cy="60" r="52"></circle><circle class="ps-ring-fg" cx="60" cy="60" r="52"></circle></svg>' +
+				'<div class="ps-ring-text"><span class="ps-soc">–</span><small>%</small></div></div>' +
+			'<div class="ps-hero-info">' +
+				'<div class="ps-veh-title"><span class="ps-veh-model"></span><span class="ps-veh-id"></span></div>' +
+				'<div class="ps-chip-row"><span class="ps-chip ps-chip-state">…</span><span class="ps-chip ps-chip-mode">…</span>' +
+					'<span class="ps-chip ps-chip-charge" style="display:none"></span></div>' +
+				'<div class="ps-range"><span class="ps-range-v">–</span> <small class="ps-range-unit"></small></div>' +
+				'<div class="ps-age"></div>' +
+			'</div>' +
+		'</div>' +
+		'<div class="ps-modes">' + btn("away", vText.MODE_AWAY) + btn("home", vText.MODE_HOME) + btn("charging", vText.MODE_CHG) + '</div>' +
+		'<div class="ps-mode-hint" style="display:none"></div>' +
+		'<details class="lb-collapsible ps-all"><summary>' + gwEsc(vText.ALL_VALUES) + '</summary>' +
+			'<div class="lb-collapsible-content"><div class="ps-cards"></div></div></details>' +
+	'</div>';
+}
+
 function vehicleRefresh() {
 	$.ajax({ url: "ajax.cgi", type: "GET", dataType: "json", data: { action: "vehicle" } })
-		.done(function(data) {
-			vImage("#ps-car", data && data.image);
-			if (!data || !data.ok || !data.available) {
-				$("#ps-cards").html('<div class="ps-empty" style="grid-column:1/-1">' + gwEsc(vText.NOTHING) + '</div>');
-				vChip("#ps-chip-state", vText.ST_UNCONF, "warn");
-				return;
-			}
-			var v = data.values || {};
+		.done(vRender)
+		.fail(function() { vChip("#ps-chip-account", vText.ST_ERR, "err"); });
+}
 
-			// State and mode chips.
-			var stateMap = { online: [vText.ST_ONLINE, "ok"], connecting: [vText.ST_CONN, "warn"],
-				auth_error: [vText.ST_AUTH, "err"], no_vehicle: [vText.ST_NOVEH, "warn"],
-				error: [vText.ST_ERR, "err"], unconfigured: [vText.ST_UNCONF, "warn"] };
-			var st = stateMap[v.state] || [v.state || "?", "warn"];
-			vChip("#ps-chip-state", st[0], st[1]);
+function vRender(data) {
+	data = data || {};
+	var v = (data.available && data.values) || {};
+	var acc = vAccountState(data.available ? v.state : "unconfigured");
+	vChip("#ps-chip-account", acc[0], acc[1]);
+	$("#ps-account-err").text(v.error || "");
+	$("#ps-account-lib").text(v["info/lib_version"] ? vText.LIB + " " + v["info/lib_version"] : "");
 
-			var modeNames = { away: vText.MODE_AWAY, home: vText.MODE_HOME, charging: vText.MODE_CHG };
-			vChip("#ps-chip-mode", vText.MODE + ": " + (modeNames[v.mode] || v.mode || "?"));
-			$("#ps-modes .lb-btn").removeClass("active");
-			$('#ps-modes .lb-btn[data-mode="' + v.mode + '"]').addClass("active");
+	var ids = vIds(data, v);
+	var box = $("#ps-vehicles");
+	box.children(".ps-veh").each(function() {
+		if (ids.indexOf($(this).attr("data-vid")) < 0) { $(this).remove(); }
+	});
+	if (!ids.length) {
+		if (!box.children(".ps-empty").length) { box.html('<div class="ps-empty">' + gwEsc(vText.NOTHING) + '</div>'); }
+		return;
+	}
+	box.children(".ps-empty").remove();
+	ids.forEach(function(id) {
+		var block = box.children('.ps-veh[data-vid="' + id + '"]');
+		if (!block.length) {
+			block = $(vBlockHtml(id));
+			block.find(".ps-modes .lb-btn").on("click", function() { modeSet($(this).attr("data-mode"), id, block); });
+			box.append(block);
+		}
+		vVehicle(block, id, v, data, acc);
+	});
+}
 
-			// Hero: state of charge, range, charging state. The library's field
-			// names are matched loosely, the cards below always show everything.
-			var socKey = vFind(v, [/charge_level$/i, /(^|\/)soc$/i, /state_of_charge/i, /battery.*(percent|level)/i]);
-			var soc = socKey ? vNum(v[socKey]) : null;
-			if (soc !== null) { $("#ps-soc").text(Math.round(soc)); vSetRing(soc); }
-			else { $("#ps-soc").text("–"); vSetRing(0); }
+function vVehicle(block, id, v, data, acc) {
+	// This vehicle's values, keys without the "<id>/" level.
+	var mine = {};
+	var pre = id + "/";
+	Object.keys(v).forEach(function(k) { if (k.indexOf(pre) === 0) { mine[k.substr(pre.length)] = v[k]; } });
 
-			var rngKey = vFind(v, [/range.*km/i, /distance_to_empty/i, /(^|\/)range/i, /range/i]);
-			var rng = rngKey ? vNum(v[rngKey]) : null;
-			$("#ps-range").text(rng !== null ? Math.round(rng) : "–");
-			$("#ps-range-unit").text(rng !== null ? "km" : "");
+	vImage(block.find(".ps-car"), (data.images || {})[id]);
+	block.find(".ps-veh-model").text(mine["info/model"] || "");
+	block.find(".ps-veh-id").text(id);
 
-			var chKey = vFind(v, [/charging_status_name$/i, /charging_state_name$/i, /charging_status$/i, /charging_state$/i]);
-			if (chKey && v[chKey] !== "" && v[chKey] !== "0") {
-				$("#ps-chip-charge").text(String(v[chKey]).replace(/_/g, " ")).show();
-			} else { $("#ps-chip-charge").hide(); }
+	// The vehicle's own state; without a session the account state says why.
+	var st = mine.state === "online" ? [vText.ST_ONLINE, "ok"]
+	       : mine.state === "not_found" ? [vText.ST_NOTFOUND, "warn"]
+	       : acc[2] ? [vText.ST_OFFLINE, "warn"] : acc;
+	vChip(block.find(".ps-chip-state"), st[0], st[1]);
 
-			var age = data.age;
-			$("#ps-age").text(age == null ? "" : (age < 15 ? vText.AGE_NOW : vText.AGE.replace("%s", vAge(age))));
+	var modeNames = { away: vText.MODE_AWAY, home: vText.MODE_HOME, charging: vText.MODE_CHG };
+	vChip(block.find(".ps-chip-mode"), vText.MODE + ": " + (modeNames[mine.mode] || mine.mode || "?"));
+	block.find(".ps-modes .lb-btn").removeClass("active").filter('[data-mode="' + mine.mode + '"]').addClass("active");
 
-			vCards(v);
-		})
-		.fail(function() { vChip("#ps-chip-state", vText.ST_ERR, "err"); });
+	// Hero: state of charge, range, charging state. The library's field names
+	// are matched loosely; the cards below always show everything.
+	var socKey = vFind(mine, [/charge_level$/i, /(^|\/)soc$/i, /state_of_charge/i, /battery.*(percent|level)/i]);
+	var soc = socKey ? vNum(mine[socKey]) : null;
+	block.find(".ps-soc").text(soc !== null ? Math.round(soc) : "–");
+	vSetRing(block, soc !== null ? soc : 0);
+
+	var rngKey = vFind(mine, [/range.*km/i, /distance_to_empty/i, /(^|\/)range/i, /range/i]);
+	var rng = rngKey ? vNum(mine[rngKey]) : null;
+	block.find(".ps-range-v").text(rng !== null ? Math.round(rng) : "–");
+	block.find(".ps-range-unit").text(rng !== null ? "km" : "");
+
+	var chKey = vFind(mine, [/charging_status_name$/i, /charging_state_name$/i, /charging_status$/i, /charging_state$/i]);
+	var chip = block.find(".ps-chip-charge");
+	if (chKey && mine[chKey] !== "" && mine[chKey] !== "0") { chip.text(String(mine[chKey]).replace(/_/g, " ")).show(); }
+	else { chip.hide(); }
+
+	// Age of the newest data of this vehicle (server clock on both sides).
+	var last = Math.max(vNum(mine.last_poll) || 0, vNum(mine.last_update) || 0);
+	var age = last && data.now ? data.now - last : null;
+	block.find(".ps-age").text(age === null ? "" : (age < 15 ? vText.AGE_NOW : vText.AGE.replace("%s", vAge(age))));
+
+	vCards(block.find(".ps-cards"), mine);
 }
 
 function vAge(s) {
@@ -341,7 +439,7 @@ function vAge(s) {
 }
 
 // One card per first path segment; all values, nothing hidden.
-function vCards(v) {
+function vCards(target, v) {
 	var groups = {};
 	Object.keys(v).sort().forEach(function(k) {
 		if (vSkip[k]) { return; }
@@ -358,21 +456,23 @@ function vCards(v) {
 		});
 		html += '</div>';
 	});
-	$("#ps-cards").html(html || '<div class="ps-empty" style="grid-column:1/-1">' + gwEsc(vText.NOTHING) + '</div>');
+	target.html(html || '<div class="ps-empty" style="grid-column:1/-1">' + gwEsc(vText.NOTHING) + '</div>');
 }
 
-// Manual mode switch (for testing without Loxone); needs the SecurePIN.
-function modeSet(mode) {
+// Manual mode switch for one vehicle (for testing without Loxone); needs the
+// SecurePIN. Published like Loxone would, on <prefix><id>/set/mode.
+function modeSet(mode, id, block) {
 	var pin = sessionStorage.getItem("securePIN") || window.prompt(vText.PIN_ASK) || "";
 	if (!pin) { return; }
-	$.ajax({ url: "ajax.cgi", type: "POST", dataType: "json", data: { action: "set-mode", mode: mode, secpin: pin } })
+	var hint = block.find(".ps-mode-hint");
+	$.ajax({ url: "ajax.cgi", type: "POST", dataType: "json", data: { action: "set-mode", mode: mode, vehicle: id, secpin: pin } })
 		.done(function(data) {
 			if (data && data.ok) {
-				gwStatusLine("#ps-mode-hint", vText.MODE_SET, "ok");
+				gwStatusLine(hint, vText.MODE_SET, "ok");
 				window.setTimeout(vehicleRefresh, 1500);
-			} else { gwStatusLine("#ps-mode-hint", vText.MODE_FAIL, "error"); }
+			} else { gwStatusLine(hint, vText.MODE_FAIL, "error"); }
 		})
-		.fail(function() { gwStatusLine("#ps-mode-hint", vText.MODE_FAIL, "error"); });
+		.fail(function() { gwStatusLine(hint, vText.MODE_FAIL, "error"); });
 }
 
 // ================================================================ SECUREPIN
@@ -431,7 +531,25 @@ var setMsg = {
 	SHOW:          "<TMPL_VAR POLESTAR.SET_PASSWORD_SHOW>",
 	HIDE:          "<TMPL_VAR POLESTAR.SET_PASSWORD_HIDE>",
 	PW_STORED:     "<TMPL_VAR POLESTAR.SET_PASSWORD_STORED>",
-	PW_HELP:       "<TMPL_VAR POLESTAR.SET_PASSWORD_HELP>"
+	PW_HELP:       "<TMPL_VAR POLESTAR.SET_PASSWORD_HELP>",
+	V_TITLE:       "<TMPL_VAR POLESTAR.SET_VEHICLE>",
+	V_ID:          "<TMPL_VAR POLESTAR.SET_VEHICLE_ID>",
+	V_ID_HELP:     "<TMPL_VAR POLESTAR.SET_VEHICLE_ID_HELP>",
+	V_VIN:         "<TMPL_VAR POLESTAR.SET_VIN>",
+	V_VIN_HELP:    "<TMPL_VAR POLESTAR.SET_VIN_HELP>",
+	V_IMG:         "<TMPL_VAR POLESTAR.SET_IMAGE_URL>",
+	V_IMG_HELP:    "<TMPL_VAR POLESTAR.SET_IMAGE_URL_HELP>",
+	V_ANGLE:       "<TMPL_VAR POLESTAR.SET_IMAGE_ANGLE>",
+	V_REMOVE:      "<TMPL_VAR POLESTAR.SET_VEHICLE_REMOVE>",
+	V_FOUND:       "<TMPL_VAR POLESTAR.SET_VEHICLES_FOUND>",
+	V_TAKE:        "<TMPL_VAR POLESTAR.SET_VEHICLE_TAKE>",
+	SET_IMAGE_ANGLE_0:  "<TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_0>",
+	SET_IMAGE_ANGLE_1:  "<TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_1>",
+	SET_IMAGE_ANGLE_2:  "<TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_2>",
+	SET_IMAGE_ANGLE_3:  "<TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_3>",
+	SET_IMAGE_ANGLE_4:  "<TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_4>",
+	SET_IMAGE_ANGLE_5:  "<TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_5>",
+	SET_IMAGE_ANGLE_5R: "<TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_5R>"
 };
 
 var setErr = {
@@ -439,6 +557,11 @@ var setErr = {
 	UI_MODE_INVALID:    "<TMPL_VAR POLESTAR.UI_MODE_INVALID>",
 	UI_PREFIX_INVALID:  "<TMPL_VAR POLESTAR.UI_PREFIX_INVALID>",
 	UI_IMAGE_INVALID:   "<TMPL_VAR POLESTAR.UI_IMAGE_INVALID>",
+	UI_VEHICLE_ID_INVALID: "<TMPL_VAR POLESTAR.UI_VEHICLE_ID_INVALID>",
+	UI_VEHICLE_ID_DUP:  "<TMPL_VAR POLESTAR.UI_VEHICLE_ID_DUP>",
+	UI_VIN_INVALID:     "<TMPL_VAR POLESTAR.UI_VIN_INVALID>",
+	UI_VIN_DUP:         "<TMPL_VAR POLESTAR.UI_VIN_DUP>",
+	UI_VEHICLES_MAX:    "<TMPL_VAR POLESTAR.UI_VEHICLES_MAX>",
 	UI_ENCRYPT_FAILED:  "<TMPL_VAR POLESTAR.UI_ENCRYPT_FAILED>",
 	UI_SAVE_FAILED:     "<TMPL_VAR POLESTAR.UI_SAVE_FAILED>",
 	UI_PIN_REQUIRED:    "<TMPL_VAR POLESTAR.UI_PIN_REQUIRED>",
@@ -476,7 +599,6 @@ function setLoad() {
 			$("#set-email").val(c.email || "");
 			// The stored password is never sent to the browser.
 			$("#set-password").val("").attr("placeholder", c.password_set ? setMsg.PW_STORED : "");
-			$("#set-vin").val(c.vin || "");
 			$("#set-defaultmode").val(c.default_mode || "away");
 			$("#set-away").val(c.away_s);
 			$("#set-home").val(c.home_s);
@@ -487,33 +609,122 @@ function setLoad() {
 			setCmdChanged();
 			$("#set-prefix").val(c.topic_prefix || "polestar/");
 			$("#set-loglevel").text(data.log_level || "");
-			$("#set-imageurl").val(c.image_url || "");
-			$("#set-imageangle").val(c.image_angle == 5 && c.image_rotate == 90 ? "5r" : String(c.image_angle == null ? 3 : c.image_angle));
-			setImagePreview();
+
+			$("#set-vehicles").empty();
+			(c.vehicles || []).forEach(function(e) { $("#set-vehicles").append(setVehicleRow(e)); });
+			if (!(c.vehicles || []).length) { setVehicleAdd(); }
+			setFound(data.found || []);
 		});
+}
+
+// ------------------------------------------------------------ vehicle rows --
+
+var setAngles = [["3", "SET_IMAGE_ANGLE_3"], ["1", "SET_IMAGE_ANGLE_1"], ["0", "SET_IMAGE_ANGLE_0"],
+	["2", "SET_IMAGE_ANGLE_2"], ["4", "SET_IMAGE_ANGLE_4"], ["5", "SET_IMAGE_ANGLE_5"], ["5r", "SET_IMAGE_ANGLE_5R"]];
+
+function setVehicleRow(e) {
+	e = e || {};
+	var opts = setAngles.map(function(a) { return '<option value="' + a[0] + '">' + gwEsc(setMsg[a[1]]) + '</option>'; }).join("");
+	var field = function(label, inner, help) {
+		return '<div class="lb-form-row"><label class="lb-form-label">' + gwEsc(label) + '</label>' +
+			'<div class="lb-form-field">' + inner + '</div>' + (help ? '<div class="lb-form-help">' + gwEsc(help) + '</div>' : '') + '</div>';
+	};
+	var row = $('<div class="ps-vrow">' +
+		'<div class="ps-vrow-head"><strong class="ps-vrow-title"></strong>' +
+			'<button type="button" class="lb-btn lb-btn-icon ps-vrow-del" title="' + gwEsc(setMsg.V_REMOVE) + '"><i class="pi pi-trash"></i></button></div>' +
+		field(setMsg.V_ID, '<input class="lb-input ps-v-id" type="text" maxlength="24" autocomplete="off" placeholder="p4">', setMsg.V_ID_HELP) +
+		field(setMsg.V_VIN, '<input class="lb-input ps-v-vin" type="text" maxlength="17" autocomplete="off">', setMsg.V_VIN_HELP) +
+		field(setMsg.V_IMG, '<input class="lb-input ps-v-img" type="text" autocomplete="off" placeholder="https://car-images.polestar.com/…/default.png">', setMsg.V_IMG_HELP) +
+		field(setMsg.V_ANGLE, '<select class="lb-input ps-v-angle">' + opts + '</select>', "") +
+		'<div class="ps-car-preview" style="display:none"><div class="ps-car"><img alt="" referrerpolicy="no-referrer"></div></div>' +
+	'</div>');
+	row.find(".ps-v-id").val(e.id || "");
+	row.find(".ps-v-vin").val(e.vin || "");
+	row.find(".ps-v-img").val(e.image_url || "");
+	row.find(".ps-v-angle").val(e.image_angle == 5 && e.image_rotate == 90 ? "5r" : String(e.image_angle == null ? 3 : e.image_angle));
+	row.find(".ps-v-id").on("input", setVehicleTitles);
+	row.find(".ps-v-img").on("input", function() { setImagePreview(row); });
+	row.find(".ps-v-angle").on("change", function() { setImagePreview(row); });
+	row.find(".ps-vrow-del").on("click", function() { row.remove(); setVehicleTitles(); });
+	window.setTimeout(function() { setImagePreview(row); setVehicleTitles(); }, 0);
+	return row;
+}
+
+function setVehicleAdd(e) {
+	if ($("#set-vehicles .ps-vrow").length >= 5) { return null; }
+	var row = setVehicleRow(e);
+	$("#set-vehicles").append(row);
+	return row;
+}
+
+function setVehicleTitles() {
+	$("#set-vehicles .ps-vrow").each(function(i) {
+		var id = $.trim($(this).find(".ps-v-id").val() || "");
+		$(this).find(".ps-vrow-title").text(setMsg.V_TITLE + " " + (i + 1) + (id ? " · " + id : ""));
+	});
 }
 
 // Same rule as on the server: only car-images.polestar.com PNGs; the query
 // string of a pasted address is dropped and rebuilt with the chosen angle.
-function setImageBase() {
-	var url = $.trim($("#set-imageurl").val() || "").split("?")[0];
+function setImageBase(row) {
+	var url = $.trim(row.find(".ps-v-img").val() || "").split("?")[0];
 	return /^https:\/\/car-images\.polestar\.com\/[A-Za-z0-9\/_.\-]+\.png$/.test(url) ? url : "";
 }
 
-function setImagePreview() {
-	var base = setImageBase();
-	var sel = $("#set-imageangle").val() || "3";
-	if (!base) { $("#set-imagepreview").hide(); return; }
-	var angle = sel === "5r" ? 5 : parseInt(sel, 10);
-	$("#set-imagepreview").css("display", "flex");
-	vImage("#set-imagecar", { url: base + "?angle=" + angle + "&w=960", rotate: sel === "5r" ? 90 : 0 });
+function setImagePreview(row) {
+	var base = setImageBase(row);
+	var sel = row.find(".ps-v-angle").val() || "3";
+	var box = row.find(".ps-car-preview");
+	if (!base) { box.hide(); return; }
+	box.css("display", "flex");
+	vImage(row.find(".ps-car"), { url: base + "?angle=" + (sel === "5r" ? 5 : parseInt(sel, 10)) + "&w=960",
+		rotate: sel === "5r" ? 90 : 0 });
+}
+
+// Vehicles the bridge found in the account, each with a button that puts its
+// VIN into a row: the row of the same id, else the first row without a VIN,
+// else a new row.
+function setFound(found) {
+	var box = $("#set-found");
+	if (!found.length) { box.hide(); return; }
+	var html = '<div class="ps-found-title">' + gwEsc(setMsg.V_FOUND) + '</div>';
+	found.forEach(function(f, i) {
+		html += '<div class="ps-found-row"><span class="ps-mono">' + gwEsc(f.id) + '</span> ' +
+			gwEsc([f.model, f.model_year].filter(Boolean).join(" ")) + ' <span class="ps-mono">' + gwEsc(f.vin) + '</span> ' +
+			'<a href="#" class="lb-btn lb-btn-small" data-i="' + i + '">' + gwEsc(setMsg.V_TAKE) + '</a></div>';
+	});
+	box.html(html).show();
+	box.find("a[data-i]").on("click", function() {
+		var f = found[parseInt($(this).attr("data-i"), 10)];
+		var rows = $("#set-vehicles .ps-vrow");
+		if (rows.filter(function() { return $.trim($(this).find(".ps-v-vin").val()).toUpperCase() === f.vin; }).length) { return false; }
+		var row = rows.filter(function() { return $.trim($(this).find(".ps-v-id").val()) === f.id; }).first();
+		if (!row.length) { row = rows.filter(function() { return !$.trim($(this).find(".ps-v-vin").val()); }).first(); }
+		if (!row.length) { row = setVehicleAdd(); }
+		if (!row) { return false; }
+		if (!$.trim(row.find(".ps-v-id").val())) { row.find(".ps-v-id").val(f.id); }
+		row.find(".ps-v-vin").val(f.vin);
+		setVehicleTitles();
+		return false;
+	});
 }
 
 function setSave() {
+	var vehicles = [];
+	$("#set-vehicles .ps-vrow").each(function() {
+		var row = $(this);
+		var sel = row.find(".ps-v-angle").val() || "3";
+		vehicles.push({
+			id:           $.trim(row.find(".ps-v-id").val() || ""),
+			vin:          $.trim(row.find(".ps-v-vin").val() || ""),
+			image_url:    $.trim(row.find(".ps-v-img").val() || ""),
+			image_angle:  sel === "5r" ? "5" : sel,
+			image_rotate: sel === "5r" ? "90" : "0"
+		});
+	});
 	var payload = {
 		email:          $("#set-email").val(),
 		password:       $("#set-password").val(),
-		vin:            $("#set-vin").val(),
 		default_mode:   $("#set-defaultmode").val(),
 		away_s:         $("#set-away").val(),
 		home_s:         $("#set-home").val(),
@@ -522,9 +733,7 @@ function setSave() {
 		allow_commands: $("#set-allowcommands").prop("checked"),
 		allow_unlock:   $("#set-allowunlock").prop("checked"),
 		topic_prefix:   $("#set-prefix").val(),
-		image_url:      $("#set-imageurl").val(),
-		image_angle:    $("#set-imageangle").val() === "5r" ? "5" : $("#set-imageangle").val(),
-		image_rotate:   $("#set-imageangle").val() === "5r" ? "90" : "0"
+		vehicles:       vehicles
 	};
 
 	gwStatusLine("#set-savinghint", setMsg.SAVING, "info");

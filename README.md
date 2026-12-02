@@ -18,13 +18,26 @@ veröffentlicht.
 3. Im Kopf der Seite **Starten**. Ohne Zugangsdaten startet die Bridge nicht.
 4. Im MQTT Gateway V2 unter *Subscriptions* die Gruppe `polestar` suchen und die gewünschten Datenpunkte anhaken
    (der Gateway erkennt die Topics selbst, nichts von Hand eintragen). Der Reiter *Fahrzeug* hat dafür einen Direktlink.
-5. Optional **Fahrzeugbild**: auf polestar.com anmelden, Bestellung bzw. Fahrzeug öffnen, mit der rechten Maustaste auf
-   das Auto klicken, *Bildadresse kopieren* und unter *Einstellungen → Fahrzeugbild* einfügen. Die Fahrzeug-Seite zeigt dann
-   dein Auto in deiner Konfiguration; die Ansicht ist wählbar (Standard: schräg hinten; auch *von oben, hochkant* wie in
-   der App). Das Bild lädt der Browser direkt vom Bilddienst von Polestar (`car-images.polestar.com`, ohne Anmeldung);
-   im Plugin selbst ist kein Bild enthalten.
+5. Optional unter *Einstellungen → Fahrzeuge* je Fahrzeug eine **Kennung** (z. B. `p4`), die **VIN** und ein
+   **Fahrzeugbild** festlegen. Ohne Eintrag heißen die Fahrzeuge des Kontos `car1`, `car2` usw.; die Einstellungsseite
+   zeigt, was die Bridge im Konto gefunden hat, und übernimmt die VIN per Knopf.
+   Fahrzeugbild: auf polestar.com anmelden, Bestellung bzw. Fahrzeug öffnen, mit der rechten Maustaste auf das Auto
+   klicken, *Bildadresse kopieren* und einfügen. Die Ansicht ist wählbar (Standard: schräg hinten; auch *von oben,
+   hochkant* wie in der App). Das Bild lädt der Browser direkt vom Bilddienst von Polestar (`car-images.polestar.com`,
+   ohne Anmeldung); im Plugin selbst ist kein Bild enthalten.
 
-## Betriebsarten (Loxone -> `polestar/set/mode`)
+## Mehrere Fahrzeuge
+Jedes Fahrzeug hat eine eigene Topic-Ebene `polestar/<kennung>/…`, auch wenn es nur eines gibt – ein zweites Auto
+ändert so nie die Topics des ersten. Zuordnung der Fahrzeuge des Kontos:
+1. Einträge **mit VIN** bekommen genau dieses Fahrzeug (fehlt es im Konto: `<kennung>/state = not_found`).
+2. Einträge **ohne VIN** bekommen die übrigen Fahrzeuge in der Reihenfolge, in der Polestar sie liefert.
+3. Fahrzeuge **ohne Eintrag** heißen `car1`, `car2`, … (erste freie Nummer).
+
+Bei mehreren Fahrzeugen VINs eintragen, sonst hängt die Zuordnung an der Reihenfolge von Polestar.
+Höchstens 5 Fahrzeuge. Einstellungen von Versionen vor 0.4.0 (eine VIN und ein Bild) werden automatisch zum
+Fahrzeug `car1`; die alten Topics direkt unter `polestar/` löscht die Bridge beim Start.
+
+## Betriebsarten (Loxone -> `polestar/<kennung>/set/mode`, oder `polestar/set/mode` für alle)
 | Modus | Verhalten |
 |---|---|
 | `away` (0) | Streams (battery, exterior, location) + Rückfall-Abfrage alle `away_s` |
@@ -35,17 +48,24 @@ Ein Moduswechsel löst sofort eine Abfrage aus. Alle `full_refresh_s` werden zus
 target_soc, amp_limit und weather gelesen. Intervalle unter 30 s werden abgelehnt (12-V-Batterie, Fahrzeug wachhalten).
 
 ## Topics (Präfix `polestar/`)
+**Konto** (direkt unter `polestar/`): `status` (online/offline, LWT), `state` (unconfigured/connecting/online/auth_error/
+no_vehicle/error), `error`, `info/lib_version`, `vehicles` (JSON-Liste der gefundenen Fahrzeuge mit Kennung, VIN, Modell).
+
+**Je Fahrzeug** (unter `polestar/<kennung>/`):
 - Zustand: `battery/...`, `exterior/...`, `location/...`, `availability/...`, `odometer/...` usw. Die genauen Felder liefert die
   Bibliothek; Enums erscheinen als Zahl plus `<feld>_name`, bool als 0/1.
+- `state` (online / offline / not_found), `mode`, `last_poll`, `last_update`, `info/vin`, `info/model`, `info/model_year`.
 - Fahrzeugbild (nur wenn eingerichtet, retained): `info/image_url` (fertige Bild-URL mit gewählter Ansicht) und
   `info/image_rotate` (0, oder 90 = im Uhrzeigersinn drehen für die hochkant Draufsicht; der Bilddienst kann nicht drehen).
-- Bridge: `status` (online/offline, LWT), `state` (unconfigured/connecting/online/auth_error/no_vehicle/error), `mode`,
-  `last_poll`, `last_update`, `info/...`, `error`.
 - Befehle (nur wenn in den Einstellungen erlaubt): `cmd/lock`, `cmd/unlock` (zusätzlich eigener Schalter), `cmd/climate_start`
   (Payload °C, 15-28, Standard 21), `cmd/climate_stop`, `cmd/target_soc` (20-100), `cmd/amp_limit` (6-32), `cmd/honk_flash`,
-  `cmd/refresh`. Ergebnis: `cmd_result` (JSON, z. B. `{"cmd":"lock","ok":false,"status":"CAR_OFFLINE","error":"..."}`).
+  `cmd/refresh`. Ergebnis: `<kennung>/cmd_result` (JSON, z. B. `{"cmd":"lock","ok":false,"status":"CAR_OFFLINE","error":"..."}`).
   `ok` ist nur wahr, wenn das Fahrzeug bzw. die Cloud den Befehl angenommen hat (`SENT`, `DELIVERED`, `SUCCESS`);
   ein abgelehnter Befehl (Auto offline, Zeitüberschreitung, nicht erlaubt) ergibt `ok:false` mit dem Status.
+  Befehle an ein Fahrzeug, das gerade nicht online ist, werden sofort abgewiesen (`vehicle not online`) und nicht
+  aufgehoben – sonst liefe z. B. ein Entriegeln irgendwann später.
+- `polestar/cmd/<befehl>` ohne Kennung ist nur erlaubt, solange genau ein Fahrzeug online ist; sonst kommt die Ablehnung
+  auf `polestar/cmd_result`.
 
 Nicht jedes Modell bietet jeden Dienst (beim Polestar 4 laut Bibliothek z. B. keine Stromgrenze `amp_limit`).
 Ein Abschnitt der stündlichen Vollabfrage, der dreimal in Folge scheitert, wird danach nur noch einmal täglich

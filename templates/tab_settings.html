@@ -47,11 +47,19 @@
 			</div>
 			<div class="lb-form-help" id="set-password-help"><TMPL_VAR POLESTAR.SET_PASSWORD_HELP></div>
 		</div>
+	</div>
+</details>
 
-		<div class="lb-form-row">
-			<label class="lb-form-label" for="set-vin"><TMPL_VAR POLESTAR.SET_VIN></label>
-			<div class="lb-form-field"><input class="lb-input" type="text" id="set-vin" autocomplete="off" maxlength="17"></div>
-			<div class="lb-form-help"><TMPL_VAR POLESTAR.SET_VIN_HELP></div>
+<details class="lb-collapsible" open>
+	<summary style="font-size:1.15em; font-weight:700;"><TMPL_VAR POLESTAR.SET_SECTION_VEHICLES></summary>
+	<div class="lb-collapsible-content">
+		<p class="ps-hint"><TMPL_VAR POLESTAR.SET_VEHICLES_HINT></p>
+		<!-- What the bridge found in the account; filled by setLoad(). -->
+		<div class="ps-found" id="set-found" style="display:none"></div>
+		<!-- One editor block per vehicle, built by setVehicleRow(). -->
+		<div id="set-vehicles"></div>
+		<div class="lb-actions" style="margin-top:0.8em;">
+			<button type="button" class="lb-btn" onclick="setVehicleAdd(); return false;"><i class="pi pi-plus"></i> <TMPL_VAR POLESTAR.SET_VEHICLE_ADD></button>
 		</div>
 	</div>
 </details>
@@ -109,36 +117,6 @@
 			<label class="lb-checkbox"><input type="checkbox" id="set-allowunlock"> <span><TMPL_VAR POLESTAR.SET_ALLOW_UNLOCK></span></label>
 			<div class="lb-form-help"><TMPL_VAR POLESTAR.SET_ALLOW_UNLOCK_HELP></div>
 		</div>
-	</div>
-</details>
-
-<details class="lb-collapsible" open>
-	<summary style="font-size:1.15em; font-weight:700;"><TMPL_VAR POLESTAR.SET_SECTION_IMAGE></summary>
-	<div class="lb-collapsible-content">
-		<p class="ps-hint"><TMPL_VAR POLESTAR.SET_IMAGE_HINT></p>
-
-		<div class="lb-form-row">
-			<label class="lb-form-label" for="set-imageurl"><TMPL_VAR POLESTAR.SET_IMAGE_URL></label>
-			<div class="lb-form-field"><input class="lb-input" type="text" id="set-imageurl" autocomplete="off" placeholder="https://car-images.polestar.com/…/default.png" oninput="setImagePreview();"></div>
-			<div class="lb-form-help"><TMPL_VAR POLESTAR.SET_IMAGE_URL_HELP></div>
-		</div>
-
-		<div class="lb-form-row">
-			<label class="lb-form-label" for="set-imageangle"><TMPL_VAR POLESTAR.SET_IMAGE_ANGLE></label>
-			<div class="lb-form-field">
-				<select class="lb-input" id="set-imageangle" onchange="setImagePreview();">
-					<option value="3"><TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_3></option>
-					<option value="1"><TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_1></option>
-					<option value="0"><TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_0></option>
-					<option value="2"><TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_2></option>
-					<option value="4"><TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_4></option>
-					<option value="5"><TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_5></option>
-					<option value="5r"><TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_5R></option>
-				</select>
-			</div>
-		</div>
-
-		<div class="ps-car-preview" id="set-imagepreview" style="display:none"><div class="ps-car" id="set-imagecar"><img alt="" referrerpolicy="no-referrer"></div></div>
 	</div>
 </details>
 

@@ -68,15 +68,21 @@ class SocResponse:  # like TargetSocResponse / AmpLimitResponse
 
 # --- tests -------------------------------------------------------------------
 
-def make_bridge(**polestar):
+def make_bridge(vehicles=None, **polestar):
     cfg = pb.load_config(NO_CONFIG)
     cfg["polestar"].update(email="demo@example.invalid", password="x", **polestar)
+    cfg["vehicles"] = pb.clean_vehicles(vehicles or [])
     pub = pb.PrintPublisher(cfg)
     return pb.Bridge(cfg, NO_CONFIG, pub, pb.open_demo), pub
 
 
-def results(pub):
-    return [json.loads(v) for s, v in pub.sent if s == "cmd_result"]
+def results(pub, vid=""):
+    key = f"{vid}/cmd_result" if vid else "cmd_result"
+    return [json.loads(v) for s, v in pub.sent if s == key]
+
+
+def car(vin, model="Polestar 4"):
+    return pb.DemoVehicle(vin=vin, model_name=model)
 
 
 def test_command_outcome():
@@ -92,27 +98,94 @@ def test_command_outcome():
     assert co({"ok": True})[0] is True  # unknown shape: not judged
 
 
-async def test_demo_run():
-    bridge, pub = make_bridge(allow_commands=True)
+def test_assign_vehicles():
+    a, b, c = car("A" * 17), car("B" * 17), car("C" * 17)
+    E = lambda vid, vin="": {"id": vid, "vin": vin}
+    # nothing configured: car1, car2 in account order
+    assert pb.assign_vehicles([], [a, b]) == {"car1": a, "car2": b}
+    # VIN entry wins regardless of order; VIN-less entry takes the next free car
+    assert pb.assign_vehicles([E("p2", b.vin), E("p4")], [a, b]) == {"p2": b, "p4": a}
+    # configured VIN not in the account -> None; the free car becomes car1
+    assert pb.assign_vehicles([E("p4", c.vin)], [a]) == {"p4": None, "car1": a}
+    # auto ids skip names that are already taken
+    assert pb.assign_vehicles([E("car1", a.vin)], [a, b]) == {"car1": a, "car2": b}
+    # more VIN-less entries than cars -> the rest get None
+    assert pb.assign_vehicles([E("x"), E("y")], [a]) == {"x": a, "y": None}
+
+
+def test_clean_and_migrate_config():
+    vin = "LPSVSEDEEML123456"
+    vs = pb.clean_vehicles([{"id": "P4", "vin": vin.lower()}, {"id": "p4"}, {"id": "state"},
+                            {"id": "bad id"}, {"id": "p2", "vin": vin}, {"id": "p3", "vin": "123"}])
+    # dup id, reserved id, invalid id, duplicate VIN and malformed VIN are dropped
+    assert [(v["id"], v["vin"]) for v in vs] == [("p4", vin)], vs
+    old = {"polestar": {"email": "e", "password": "p", "vin": vin,
+                        "image_url": "https://car-images.polestar.com/1/default.png", "image_angle": 5},
+           "vehicles": []}
+    cfg = pb.migrate_config(pb._merge(pb.DEFAULT_CONFIG, old))
+    assert "vin" not in cfg["polestar"] and "image_url" not in cfg["polestar"]
+    assert cfg["vehicles"] == [{"id": "car1", "vin": vin, "image_url": old["polestar"]["image_url"],
+                                "image_angle": 5, "image_rotate": 0}], cfg["vehicles"]
+
+
+async def test_demo_run_two_vehicles():
+    bridge, pub = make_bridge(vehicles=[{"id": "p4", "vin": "DEMXA000000000001"}], allow_commands=True)
     task = asyncio.create_task(bridge.run())
     await asyncio.sleep(1)
-    bridge.handle_message("polestar/cmd/climate_start", "22")
-    bridge.handle_message("polestar/cmd/unlock", "")
-    bridge.handle_message("polestar/cmd/target_soc", "150")
-    bridge.handle_message("polestar/set/mode", "2")
+    bridge.handle_message("polestar/p4/cmd/climate_start", "22")
+    bridge.handle_message("polestar/p4/cmd/unlock", "")
+    bridge.handle_message("polestar/p4/cmd/target_soc", "150")
+    bridge.handle_message("polestar/car1/set/mode", "2")       # only the second car
+    bridge.handle_message("polestar/cmd/lock", "")             # ambiguous: two cars online
     await asyncio.sleep(1.5)
     bridge.request_stop()
     await task
 
-    topics = dict(pub.sent)
-    assert topics["state"] == "online"
-    assert topics["info/vin"] == pb.DemoVehicle.vin
-    assert topics["battery/charging_status_name"] in ("IDLE", "CHARGING")
-    assert topics["mode"] == "charging"
-    by_cmd = {r["cmd"]: r for r in results(pub)}
+    t = dict(pub.sent)
+    assert t["state"] == "online"
+    assert t["p4/info/vin"] == "DEMXA000000000001" and t["car1/info/vin"] == "DEMXA000000000002"
+    assert t["p4/battery/charge_level"] and t["car1/battery/charge_level"]
+    assert t["p4/mode"] == "away" and t["car1/mode"] == "charging"
+    listing = {v["id"]: v for v in json.loads(t["vehicles"])}
+    assert listing["p4"]["configured"] is True and listing["car1"]["configured"] is False
+    by_cmd = {r["cmd"]: r for r in results(pub, "p4")}
     assert by_cmd["climate_start"]["ok"] is True
-    assert by_cmd["unlock"] == {**by_cmd["unlock"], "ok": False, "error": "unlock disabled in config"}
+    assert by_cmd["unlock"]["ok"] is False and by_cmd["unlock"]["error"] == "unlock disabled in config"
     assert by_cmd["target_soc"]["ok"] is False and "outside" in by_cmd["target_soc"]["error"]
+    (amb,) = results(pub)
+    assert amb["ok"] is False and "several vehicles" in amb["error"]
+    assert t["p4/state"] == "offline"                            # after stop
+    assert ("info/vin", "") in pub.sent                         # old single-vehicle topic deleted
+
+
+async def test_global_mode_and_single_vehicle_cmd():
+    bridge, pub = make_bridge(allow_commands=True)
+    one = car("A" * 17)
+
+    @pb.contextlib.asynccontextmanager
+    async def opener(cfg, path):
+        yield [one]
+
+    bridge.opener = opener
+    task = asyncio.create_task(bridge.run())
+    await asyncio.sleep(0.5)
+    bridge.handle_message("polestar/set/mode", "home")         # all vehicles
+    bridge.handle_message("polestar/cmd/honk_flash", "")       # one car online: accepted
+    await asyncio.sleep(0.5)
+    bridge.request_stop()
+    await task
+    t = dict(pub.sent)
+    assert t["car1/mode"] == "home"
+    assert results(pub, "car1")[0]["ok"] is True
+
+
+async def test_command_for_offline_vehicle_is_not_queued():
+    bridge, pub = make_bridge(vehicles=[{"id": "p4"}], allow_commands=True, allow_unlock=True)
+    bridge.sync_workers()                      # p4 exists, but no session: offline
+    bridge.handle_message("polestar/p4/cmd/unlock", "")
+    (res,) = results(pub, "p4")
+    assert res["ok"] is False and res["error"] == "vehicle not online"
+    assert bridge.workers["p4"].cmds.empty()
 
 
 async def test_refused_command_is_not_ok():
@@ -122,12 +195,13 @@ async def test_refused_command_is_not_ok():
         async def lock(self):
             return LockResponse(InvocationResponse(InvocationStatus.CAR_OFFLINE))
 
-    bridge.vehicle = OfflineCar()
-    task = asyncio.create_task(bridge._cmd_loop())
-    bridge.handle_message("polestar/cmd/lock", "")
+    w = bridge.worker("car1")
+    w.vehicle = OfflineCar()
+    task = asyncio.create_task(w._cmd_loop())
+    bridge.handle_message("polestar/car1/cmd/lock", "")
     await asyncio.sleep(0.2)
     task.cancel()
-    (res,) = results(pub)
+    (res,) = results(pub, "car1")
     assert res["ok"] is False and res["status"] == "CAR_OFFLINE", res
 
 
@@ -140,15 +214,16 @@ async def test_unsupported_slow_section_is_suspended():
             calls["amp"] += 1
             raise RuntimeError("UNIMPLEMENTED")
 
-    bridge.vehicle = NoAmpLimit()
+    w = bridge.worker("car1")
+    w.vehicle = NoAmpLimit()
     bridge.cfg["polling"]["full_refresh_s"] = 0  # every poll is a full refresh
     for _ in range(pb.SLOW_MAX_FAILS + 3):
-        await bridge._poll_once()
+        await w._poll_once()
     assert calls["amp"] == pb.SLOW_MAX_FAILS, calls
     # Once a day it is tried again.
-    fails, last = bridge._slow_fails["amp_limit"]
-    bridge._slow_fails["amp_limit"] = (fails, last - pb.SLOW_RETRY_S)
-    await bridge._poll_once()
+    fails, last = w._slow_fails["amp_limit"]
+    w._slow_fails["amp_limit"] = (fails, last - pb.SLOW_RETRY_S)
+    await w._poll_once()
     assert calls["amp"] == pb.SLOW_MAX_FAILS + 1, calls
 
 
@@ -165,35 +240,50 @@ async def test_error_cleared_when_online():
     assert ("error", "") in pub.sent, pub.sent
 
 
+async def test_picture_published_before_the_car_is_known():
+    base = "https://car-images.polestar.com/815/2027/summary-transparent/X/default.png"
+    bridge, pub = make_bridge(vehicles=[{"id": "p4", "image_url": base, "image_angle": 5, "image_rotate": 90}])
+    bridge.sync_workers()
+    t = dict(pub.sent)
+    assert t["p4/info/image_url"] == base + "?angle=5&w=960" and t["p4/info/image_rotate"] == "90"
+    assert t["p4/state"] == "offline" and t["p4/mode"] == "away"
+
+
 def test_vehicle_image_url():
     base = "https://car-images.polestar.com/815/2027/summary-transparent/XCOMFO/PA/1/default.png"
-    url = lambda **ps: pb.vehicle_image_url({"polestar": ps})
+    url = lambda **e: pb.vehicle_image_url(e)
     assert url(image_url=base + "?angle=2&w=1920", image_angle=5) == base + "?angle=5&w=960"
     assert url(image_url=base) == base + "?angle=3&w=960"            # default: rear three-quarter
     assert url(image_url=base, image_angle=9) == base + "?angle=3&w=960"
     assert url(image_url="https://evil.example/x.png") == ""
     assert url(image_url="javascript:alert(1)") == ""
     assert url(image_url="") == ""
-    rot = lambda **ps: pb.vehicle_image_rotate({"polestar": ps})
+    rot = lambda **e: pb.vehicle_image_rotate(e)
     assert rot(image_angle=5, image_rotate=90) == 90
     assert rot(image_angle=3, image_rotate=90) == 0                   # only the top view turns
 
 
 def test_retained_values_resent_on_connect():
     pub = pb.MqttPublisher(pb.load_config(NO_CONFIG), NO_CONFIG)
-    pub.publish("mode", "away", retain=True)        # before any connection: kept
-    pub.publish("battery/charge_level", 50)         # not retained: not kept
-    pub.publish("info/image_url", "x", retain=True)
-    pub.publish("info/image_url", "", retain=True)  # empty = deleted
-    assert pub._retained == {"mode": "away"}, pub._retained
+    pub.publish("car1/mode", "away", retain=True)        # before any connection: kept
+    pub.publish("car1/battery/charge_level", 50)         # not retained: not kept
+    pub.publish("car1/info/image_url", "x", retain=True)
+    pub.publish("car1/info/image_url", "", retain=True)  # empty = deleted
+    assert pub._retained == {"car1/mode": "away"}, pub._retained
+
+
+TESTS = [test_command_outcome, test_assign_vehicles, test_clean_and_migrate_config,
+         test_demo_run_two_vehicles, test_global_mode_and_single_vehicle_cmd,
+         test_command_for_offline_vehicle_is_not_queued, test_refused_command_is_not_ok,
+         test_unsupported_slow_section_is_suspended, test_error_cleared_when_online,
+         test_picture_published_before_the_car_is_known, test_vehicle_image_url,
+         test_retained_values_resent_on_connect]
 
 
 def main() -> int:
     import contextlib
     import io
-    tests = [test_command_outcome, test_demo_run, test_refused_command_is_not_ok,
-             test_unsupported_slow_section_is_suspended, test_error_cleared_when_online,
-             test_vehicle_image_url, test_retained_values_resent_on_connect]
+    tests = TESTS
     failed = 0
     for t in tests:
         try:

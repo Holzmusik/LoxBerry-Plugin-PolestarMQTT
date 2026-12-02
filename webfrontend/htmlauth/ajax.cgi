@@ -102,6 +102,13 @@ sub br_action
 my $IMAGE_RE = qr{\Ahttps://car-images\.polestar\.com/[A-Za-z0-9/_.\-]+\.png\z};
 my $IMAGE_DEFAULT_ANGLE = 3;
 
+# Vehicles: same rules as clean_vehicles() in polestar_bridge.py. The id is the
+# topic level <prefix><id>/..., so it must not clash with account-level topics.
+my $VEHICLE_ID_RE = qr{\A[a-z0-9][a-z0-9_-]{0,23}\z};
+my $VIN_RE        = qr{\A[A-HJ-NPR-Z0-9]{17}\z};
+my %RESERVED_IDS  = map { $_ => 1 } qw(set cmd info status state error vehicles cmd_result mode);
+my $MAX_VEHICLES  = 5;
+
 sub image_base
 {
 	my ($url) = @_;
@@ -116,53 +123,97 @@ sub image_angle
 	return ($a // "") =~ /\A[0-5]\z/ ? int($a) : $IMAGE_DEFAULT_ANGLE;
 }
 
-# Built from config.json on every request: no PIN needed, the picture is not
-# secret, and it is there even before the bridge ever ran.
-sub vehicle_image
+sub image_rotate
 {
-	my $c  = plugin_config();
-	my $ps = ref($c->{polestar}) eq "HASH" ? $c->{polestar} : {};
-	my $base = image_base($ps->{image_url});
-	return undef if (!length($base));
-	my $angle = image_angle($ps->{image_angle});
-	return {
-		url    => "$base?angle=$angle&w=960",
-		rotate => ($angle == 5 && ($ps->{image_rotate} // 0) eq "90") ? 90 : 0,
-	};
+	my ($angle, $rotate) = @_;
+	# Upright top view only makes sense for the top view (angle 5).
+	return ($angle == 5 && ($rotate // 0) eq "90") ? 90 : 0;
+}
+
+# The configured vehicles, normalized. Settings from before 0.4.0 (one VIN and
+# one picture directly in "polestar") appear as vehicle "car1" - the same
+# migration as migrate_config() in polestar_bridge.py; written on the next save.
+sub config_vehicles
+{
+	my ($c) = @_;
+	my $ps   = ref($c->{polestar}) eq "HASH" ? $c->{polestar} : {};
+	my $list = ref($c->{vehicles}) eq "ARRAY" ? $c->{vehicles} : [];
+	if (!@$list && (length($ps->{vin} // "") || length($ps->{image_url} // ""))) {
+		$list = [{ id => "car1", vin => $ps->{vin}, image_url => $ps->{image_url},
+		           image_angle => $ps->{image_angle}, image_rotate => $ps->{image_rotate} }];
+	}
+	my @out;
+	foreach my $e (@$list) {
+		next if (ref($e) ne "HASH");
+		my $angle = image_angle($e->{image_angle});
+		push @out, {
+			id           => lc(pt_trim($e->{id} // "")),
+			vin          => uc(pt_trim($e->{vin} // "")),
+			image_url    => image_base($e->{image_url}),
+			image_angle  => $angle,
+			image_rotate => image_rotate($angle, $e->{image_rotate}),
+		};
+	}
+	return \@out;
+}
+
+# Vehicles the bridge found in the account (its retained "vehicles" topic).
+sub found_vehicles
+{
+	my ($snap) = @_;
+	return [] if (!$snap || ref($snap->{values}) ne "HASH" || !defined($snap->{values}{vehicles}));
+	my $list = eval { JSON::PP->new->decode($snap->{values}{vehicles}) };
+	return (ref($list) eq "ARRAY") ? $list : [];
 }
 
 sub vehicle_status
 {
-	my $snap  = snapshot();
-	my $image = vehicle_image();
-	if (!$snap || ref($snap->{values}) ne "HASH") {
-		return { ok => JSON::PP::true, available => JSON::PP::false, image => $image };
+	my $snap     = snapshot();
+	my $vehicles = config_vehicles(plugin_config());
+	# Pictures are built from config.json on every request: no PIN needed, they
+	# are not secret, and they are there even before the bridge ever ran.
+	my %images;
+	foreach my $e (@$vehicles) {
+		next if (!length($e->{image_url}));
+		$images{$e->{id}} = { url => "$e->{image_url}?angle=$e->{image_angle}&w=960", rotate => $e->{image_rotate} };
 	}
-	my $age = $snap->{updated} ? time() - $snap->{updated} : undef;
+	my %common = (
+		ok         => JSON::PP::true,
+		now        => time(),
+		images     => \%images,
+		configured => [ map { $_->{id} } @$vehicles ],
+	);
+	if (!$snap || ref($snap->{values}) ne "HASH") {
+		return { %common, available => JSON::PP::false };
+	}
 	return {
-		ok          => JSON::PP::true,
+		%common,
 		available   => JSON::PP::true,
-		age         => $age,
+		age         => $snap->{updated} ? time() - $snap->{updated} : undef,
 		lib_version => $snap->{lib_version} // "",
 		values      => $snap->{values},
-		image       => $image,
 	};
 }
 
 # Manual mode switch (useful for testing without Loxone). Published like
-# Loxone would: on <prefix>set/mode through LoxBerry's own MQTT helper.
+# Loxone would, through LoxBerry's own MQTT helper: on <prefix><id>/set/mode
+# for one vehicle, on <prefix>set/mode for all.
 sub set_mode
 {
-	my ($mode) = @_;
-	$mode = lc(pt_trim($mode // ""));
+	my ($mode, $vehicle) = @_;
+	$mode    = lc(pt_trim($mode // ""));
+	$vehicle = lc(pt_trim($vehicle // ""));
 	return { ok => JSON::PP::false, error_key => "UI_MODE_INVALID" } if (!grep { $_ eq $mode } @MODES);
+	return { ok => JSON::PP::false, error_key => "UI_VEHICLE_ID_INVALID" }
+		if (length($vehicle) && ($vehicle !~ $VEHICLE_ID_RE || $RESERVED_IDS{$vehicle}));
 
 	my $cfg    = plugin_config();
 	my $prefix = (ref($cfg->{mqtt}) eq "HASH" ? $cfg->{mqtt}{topic_prefix} : "") || "polestar/";
 	$prefix .= "/" if ($prefix !~ m{/\z});
-	my $ok = eval { LoxBerry::IO::mqtt_set("${prefix}set/mode", $mode); 1; };
+	my $topic = length($vehicle) ? "${prefix}${vehicle}/set/mode" : "${prefix}set/mode";
+	my $ok = eval { LoxBerry::IO::mqtt_set($topic, $mode); 1; };
 	return { ok => JSON::PP::false, error_key => "UI_MQTT_FAILED" } if (!$ok);
-	return { ok => JSON::PP::true, mode => $mode };
+	return { ok => JSON::PP::true, mode => $mode, vehicle => $vehicle };
 }
 
 ##############################################################################
@@ -226,12 +277,9 @@ sub config_get
 		config => {
 			email          => $ps->{email} // "",
 			password_set   => bool(length($ps->{password} // "")),
-			vin            => $ps->{vin} // "",
 			allow_commands => bool($ps->{allow_commands}),
 			allow_unlock   => bool($ps->{allow_unlock}),
-			image_url      => image_base($ps->{image_url}),
-			image_angle    => image_angle($ps->{image_angle}),
-			image_rotate   => (($ps->{image_rotate} // 0) eq "90") ? 90 : 0,
+			vehicles       => config_vehicles($c),
 			topic_prefix   => $m->{topic_prefix} // "polestar/",
 			home_s         => $po->{home_s}         // 1800,
 			away_s         => $po->{away_s}         // 900,
@@ -241,6 +289,8 @@ sub config_get
 			update_channel => (($c->{update_channel} // "") eq "prerelease") ? "prerelease" : "release",
 		},
 		log_level => derive_log_level(),
+		# What the bridge found in the account, so VINs can be assigned.
+		found     => found_vehicles(snapshot()),
 	};
 }
 
@@ -267,12 +317,31 @@ sub config_set
 	return { ok => JSON::PP::false, error_key => "UI_PREFIX_INVALID" } if ($prefix =~ /[+#\s]/);
 	$prefix .= "/" if ($prefix !~ m{/\z});
 
-	# Empty = no picture. Anything else must be a car-images.polestar.com PNG.
-	my $image_raw = pt_trim($in->{image_url} // "");
-	my $image_url = image_base($image_raw);
-	return { ok => JSON::PP::false, error_key => "UI_IMAGE_INVALID" }
-		if (length($image_raw) && !length($image_url));
-	my $image_angle = image_angle($in->{image_angle});
+	# Vehicles. A completely empty row is ignored; everything else must be valid.
+	my $rows = ref($in->{vehicles}) eq "ARRAY" ? $in->{vehicles} : [];
+	my (@vehicles, %ids, %vins);
+	foreach my $e (@$rows) {
+		next if (ref($e) ne "HASH");
+		my $id        = lc(pt_trim($e->{id} // ""));
+		my $vin       = uc(pt_trim($e->{vin} // ""));
+		my $image_raw = pt_trim($e->{image_url} // "");
+		next if (!length($id) && !length($vin) && !length($image_raw));
+		return { ok => JSON::PP::false, error_key => "UI_VEHICLE_ID_INVALID", detail => $id }
+			if ($id !~ $VEHICLE_ID_RE || $RESERVED_IDS{$id});
+		return { ok => JSON::PP::false, error_key => "UI_VEHICLE_ID_DUP", detail => $id } if ($ids{$id}++);
+		if (length($vin)) {
+			return { ok => JSON::PP::false, error_key => "UI_VIN_INVALID", detail => $id } if ($vin !~ $VIN_RE);
+			return { ok => JSON::PP::false, error_key => "UI_VIN_DUP", detail => $id } if ($vins{$vin}++);
+		}
+		# Empty = no picture. Anything else must be a car-images.polestar.com PNG.
+		my $image_url = image_base($image_raw);
+		return { ok => JSON::PP::false, error_key => "UI_IMAGE_INVALID", detail => $id }
+			if (length($image_raw) && !length($image_url));
+		my $angle = image_angle($e->{image_angle});
+		push @vehicles, { id => $id, vin => $vin, image_url => $image_url,
+		                  image_angle => $angle, image_rotate => image_rotate($angle, $e->{image_rotate}) };
+	}
+	return { ok => JSON::PP::false, error_key => "UI_VEHICLES_MAX" } if (@vehicles > $MAX_VEHICLES);
 
 	my $c = read_config_file();
 	$c->{polestar} = {} if (ref($c->{polestar}) ne "HASH");
@@ -280,14 +349,12 @@ sub config_set
 	$c->{polling}  = {} if (ref($c->{polling}) ne "HASH");
 
 	$c->{polestar}{email} = pt_trim($in->{email} // "");
-	$c->{polestar}{vin}   = uc(pt_trim($in->{vin} // ""));
 	$c->{polestar}{allow_commands} = bool($in->{allow_commands});
 	# Unlocking is separate and only meaningful with commands enabled.
 	$c->{polestar}{allow_unlock}   = bool($in->{allow_commands} && $in->{allow_unlock});
-	$c->{polestar}{image_url}      = $image_url;
-	$c->{polestar}{image_angle}    = $image_angle;
-	# Upright top view only makes sense for the top view (angle 5).
-	$c->{polestar}{image_rotate}   = ($image_angle == 5 && ($in->{image_rotate} // 0) eq "90") ? 90 : 0;
+	# The single-vehicle keys of before 0.4.0 are replaced by the list.
+	delete @{ $c->{polestar} }{qw(vin image_url image_angle image_rotate)};
+	$c->{vehicles} = \@vehicles;
 
 	if (defined($in->{password}) && length($in->{password})) {
 		my $enc = encrypt_secret($in->{password});
@@ -421,7 +488,7 @@ elsif ($action eq "br-stop")     { $response = is_post() ? br_action("stop")    
 elsif ($action eq "br-restart")  { $response = is_post() ? br_action("restart") : need_post(); }
 elsif ($action eq "vehicle")     { $response = vehicle_status(); }
 elsif ($action eq "set-mode") {
-	$response = is_post() ? require_pin($q->{secpin}, sub { set_mode($q->{mode}) }) : need_post();
+	$response = is_post() ? require_pin($q->{secpin}, sub { set_mode($q->{mode}, $q->{vehicle}) }) : need_post();
 }
 elsif ($action eq "checksecpin") {
 	my $result = LoxBerry::System::check_securepin($q->{secpin});

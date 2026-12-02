@@ -2,12 +2,16 @@
 """Polestar <-> MQTT bridge (LoxBerry plugin "polestarmqtt").
 
 Pure protocol bridge: no decision logic. Loxone decides, the bridge reacts to
-three things published on MQTT:
+what is published on MQTT. Every vehicle has its own level <id> (car1, ... or
+the name set on the Settings tab), also when there is only one:
 
-    <prefix>set/mode        away | home | charging   (or 0 | 1 | 2)
-    <prefix>cmd/<name>      lock unlock climate_start climate_stop target_soc
+    <prefix><id>/set/mode   away | home | charging   (or 0 | 1 | 2)
+    <prefix>set/mode        the same for all vehicles
+    <prefix><id>/cmd/<name> lock unlock climate_start climate_stop target_soc
                             amp_limit honk_flash refresh
-    (state is published below <prefix>, e.g. <prefix>battery/charge_level)
+    <prefix>cmd/<name>      only while exactly one vehicle is online
+    (state is published below <prefix><id>/, e.g. <prefix>car1/battery/charge_level;
+     account level: <prefix>status, state, error, vehicles, info/lib_version)
 
 Modes control how aggressively the car is queried:
     away      streams (battery, exterior, location) + backup poll every away_s
@@ -45,8 +49,10 @@ LBHOME = Path(os.environ.get("LBHOMEDIR", "/opt/loxberry"))
 DEFAULT_CONFIG_PATH = LBHOME / "config/plugins/polestarmqtt/config.json"
 
 DEFAULT_CONFIG = {
-    "polestar": {"email": "", "password": "", "vin": "", "allow_commands": False, "allow_unlock": False,
-                 "image_url": "", "image_angle": 3, "image_rotate": 0},
+    "polestar": {"email": "", "password": "", "allow_commands": False, "allow_unlock": False},
+    # One entry per vehicle the user wants to name or give a picture. Empty =
+    # every vehicle of the account, as car1, car2, ... (see assign_vehicles).
+    "vehicles": [],
     "mqtt": {"use_local_broker": True, "host": "", "port": 1883, "username": "", "password": "",
              "topic_prefix": "polestar/", "client_id": "polestarmqtt"},
     "polling": {"home_s": 1800, "away_s": 900, "charging_s": 300, "full_refresh_s": 3600},
@@ -54,6 +60,16 @@ DEFAULT_CONFIG = {
 }
 
 MODES = ("away", "home", "charging")
+
+# Vehicles. Every vehicle has its own topic level <prefix><id>/..., also when
+# there is only one, so a second car never changes the topics of the first.
+MAX_VEHICLES = 5
+VEHICLE_ID_RE = re.compile(r"\A[a-z0-9][a-z0-9_-]{0,23}\Z")
+VIN_RE = re.compile(r"\A[A-HJ-NPR-Z0-9]{17}\Z")
+# Account-level topics directly below the prefix: no vehicle may be called so.
+RESERVED_IDS = frozenset({"set", "cmd", "info", "status", "state", "error", "vehicles", "cmd_result", "mode"})
+# Retained topics of the single-vehicle layout before 0.4.0; deleted at start.
+LEGACY_RETAINED = ("mode", "info/vin", "info/model", "info/model_year", "info/image_url", "info/image_rotate")
 MODE_ALIASES = {"0": "away", "1": "home", "2": "charging"}
 
 # section name -> Vehicle method (read-only)
@@ -104,8 +120,9 @@ IMAGE_DEFAULT_ANGLE = 3
 IMAGE_WIDTH = 960
 
 
-def vehicle_image_url(cfg: dict) -> str:
-    ps = cfg.get("polestar") or {}
+def vehicle_image_url(entry: dict) -> str:
+    """Image URL with the chosen angle for one vehicle entry, or ""."""
+    ps = entry or {}
     base = str(ps.get("image_url") or "").strip().split("?", 1)[0]
     if not IMAGE_URL_RE.match(base):
         return ""
@@ -118,13 +135,13 @@ def vehicle_image_url(cfg: dict) -> str:
     return f"{base}?angle={angle}&w={IMAGE_WIDTH}"
 
 
-def vehicle_image_rotate(cfg: dict) -> int:
+def vehicle_image_rotate(entry: dict) -> int:
     """Clockwise rotation for displays: 90 = top view upright (front up), as in the app.
 
     The image service cannot rotate; the display does it. Only meaningful for
     the top view (angle 5).
     """
-    ps = cfg.get("polestar") or {}
+    ps = entry or {}
     return 90 if str(ps.get("image_rotate", 0)) == "90" and str(ps.get("image_angle")) == "5" else 0
 
 
@@ -161,7 +178,49 @@ def load_config(path: Path) -> dict:
         data = json.loads(path.read_text())
     except FileNotFoundError:
         data = {}
-    return _merge(DEFAULT_CONFIG, data)
+    return migrate_config(_merge(DEFAULT_CONFIG, data))
+
+
+def migrate_config(cfg: dict) -> dict:
+    """Single-vehicle settings (before 0.4.0) -> one entry "car1" in "vehicles".
+
+    Only in memory; ajax.cgi writes the new form on the next save.
+    """
+    ps = cfg["polestar"]
+    old = {k: ps.pop(k) for k in ("vin", "image_url", "image_angle", "image_rotate") if k in ps}
+    if not cfg.get("vehicles") and (old.get("vin") or old.get("image_url")):
+        cfg["vehicles"] = [{"id": "car1", "vin": old.get("vin", ""), "image_url": old.get("image_url", ""),
+                            "image_angle": old.get("image_angle", IMAGE_DEFAULT_ANGLE),
+                            "image_rotate": old.get("image_rotate", 0)}]
+    cfg["vehicles"] = clean_vehicles(cfg.get("vehicles"))
+    return cfg
+
+
+def clean_vehicles(raw) -> list[dict]:
+    """Valid, unique entries only (ajax.cgi checks the same when saving)."""
+    out: list[dict] = []
+    ids: set[str] = set()
+    vins: set[str] = set()
+    for e in raw if isinstance(raw, list) else []:
+        if not isinstance(e, dict):
+            continue
+        vid = str(e.get("id") or "").strip().lower()
+        vin = str(e.get("vin") or "").strip().upper()
+        if not VEHICLE_ID_RE.match(vid) or vid in RESERVED_IDS or vid in ids:
+            log.warning("Fahrzeug-Kennung %r ungueltig oder doppelt - Eintrag ignoriert", vid)
+            continue
+        if vin and (not VIN_RE.match(vin) or vin in vins):
+            log.warning("VIN von %s ungueltig oder doppelt - Eintrag ignoriert", vid)
+            continue
+        ids.add(vid)
+        if vin:
+            vins.add(vin)
+        out.append({"id": vid, "vin": vin, "image_url": str(e.get("image_url") or ""),
+                    "image_angle": e.get("image_angle", IMAGE_DEFAULT_ANGLE),
+                    "image_rotate": e.get("image_rotate", 0)})
+        if len(out) >= MAX_VEHICLES:
+            break
+    return out
 
 
 # ---------------------------------------------------------------- secrets ----
@@ -362,6 +421,7 @@ class NoVehicle(Exception):
 
 @contextlib.asynccontextmanager
 async def open_real(cfg: dict, config_path: Path):
+    """Logs in and yields ALL vehicles of the account; assign_vehicles() maps them."""
     from polestar_api import PolestarApi
     from polestar_api.auth import FileTokenStore
 
@@ -369,31 +429,258 @@ async def open_real(cfg: dict, config_path: Path):
     password = decrypt(config_path, ps["password"])
     store = FileTokenStore(config_path.parent / "token.json")
     async with PolestarApi(ps["email"], password, token_store=store) as api:
-        vehicles = await api.get_vehicles()
-        if ps.get("vin"):
-            vehicles = [v for v in vehicles if v.vin == ps["vin"]]
-        if not vehicles:
-            raise NoVehicle("kein Fahrzeug im Polestar-Konto" + (f" mit VIN {ps['vin']}" if ps.get("vin") else ""))
-        yield vehicles[0]
+        yield await api.get_vehicles()
+
+
+def assign_vehicles(entries: list[dict], cars: list) -> dict[str, object]:
+    """Topic id -> car, or None for a configured vehicle that is not in the account.
+
+    1. entries with a VIN get exactly that car;
+    2. entries without a VIN get the remaining cars, in account order;
+    3. cars nobody configured become car1, car2, ... (first free number).
+    """
+    result: dict[str, object] = {}
+    by_vin = {c.vin: c for c in cars}
+    taken: set[str] = set()
+    for e in entries:
+        if e["vin"]:
+            car = by_vin.get(e["vin"])
+            result[e["id"]] = car
+            if car is not None:
+                taken.add(car.vin)
+    free = [c for c in cars if c.vin not in taken]
+    for e in entries:
+        if not e["vin"]:
+            result[e["id"]] = free.pop(0) if free else None
+    n = 1
+    for car in free:
+        while f"car{n}" in result:
+            n += 1
+        result[f"car{n}"] = car
+    return result
+
+
+class VehicleWorker:
+    """One vehicle: its topics below <prefix><id>/, mode, polls, streams, commands.
+
+    Exists before the car is seen (configured entries), so mode and picture are
+    there from the start, and survives a lost session (keeps the mode).
+    """
+
+    def __init__(self, bridge: "Bridge", vid: str, entry: dict | None):
+        self.bridge = bridge
+        self.id = vid
+        self.entry = entry or {}
+        default = bridge.cfg.get("default_mode")
+        self.mode = default if default in MODES else "away"
+        self.vehicle = None
+        self._wake = asyncio.Event()
+        self.cmds: asyncio.Queue = asyncio.Queue()
+        self._streams: dict[str, asyncio.Task] = {}
+        self._last_full = 0.0
+        # SLOW section -> (consecutive failures, time of the last attempt)
+        self._slow_fails: dict[str, tuple[int, float]] = {}
+
+    def emit(self, sub: str, value, retain: bool = False) -> None:
+        self.bridge.emit(f"{self.id}/{sub}", value, retain)
+
+    def clear(self, sub: str) -> None:
+        self.bridge.clear(f"{self.id}/{sub}")
+
+    def announce(self) -> None:
+        """Mode and picture: both known before the car is ever seen."""
+        self.emit("mode", self.mode, retain=True)
+        image = vehicle_image_url(self.entry)
+        if image:
+            self.emit("info/image_url", image, retain=True)
+            self.emit("info/image_rotate", vehicle_image_rotate(self.entry), retain=True)
+        else:
+            self.clear("info/image_url")
+            self.clear("info/image_rotate")
+
+    def set_state(self, text: str) -> None:
+        """online | offline (no session) | not_found (configured, not in the account)."""
+        self.emit("state", text, retain=True)
+
+    def set_mode(self, raw: str) -> None:
+        mode = MODE_ALIASES.get(raw.strip(), raw.strip().lower())
+        if mode not in MODES:
+            log.warning("%s: ungueltiger Modus %r", self.id, raw)
+            return
+        if mode != self.mode:
+            log.info("%s: Modus %s -> %s", self.id, self.mode, mode)
+            self.mode = mode
+            self._apply_streams()
+            self._wake.set()
+        self.emit("mode", self.mode, retain=True)
+
+    def submit(self, name: str, payload: str) -> None:
+        """Queue a command. Never for a car that is not online: a queued
+        command would otherwise run whenever the car comes back (think unlock)."""
+        if self.vehicle is None:
+            self.emit("cmd_result", json.dumps({"cmd": name, "ok": False, "t": int(time.time()),
+                                                "error": "vehicle not online"}))
+            return
+        self.cmds.put_nowait((name, payload))
+
+    def publish_model(self, section: str, model) -> None:
+        for sub, val in flatten(model, section):
+            self.emit(sub, val)
+
+    # -- session --
+    def attach(self, car) -> list[asyncio.Task]:
+        self.vehicle = car
+        self.emit("info/vin", car.vin, retain=True)
+        self.emit("info/model", getattr(car, "model_name", "") or "", retain=True)
+        self.emit("info/model_year", getattr(car, "model_year", "") or "", retain=True)
+        self.set_state("online")
+        tasks = [asyncio.create_task(self._poll_loop(), name=f"poll-{self.id}"),
+                 asyncio.create_task(self._cmd_loop(), name=f"cmd-{self.id}")]
+        self._apply_streams()
+        return tasks
+
+    def detach(self) -> None:
+        for t in list(self._streams.values()):
+            t.cancel()
+        self._streams.clear()
+        self.vehicle = None
+        while not self.cmds.empty():  # never run a stale command later
+            self.cmds.get_nowait()
+        self.set_state("offline")
+
+    # -- streams --
+    def _apply_streams(self) -> None:
+        if self.vehicle is None:
+            return
+        wanted = set(STREAMS) if self.mode == "away" else set()
+        for name in list(self._streams):
+            if name not in wanted:
+                self._streams.pop(name).cancel()
+                log.info("%s: Stream %s gestoppt", self.id, name)
+        for name in wanted - set(self._streams):
+            self._streams[name] = asyncio.create_task(self._stream_loop(name), name=f"stream-{self.id}-{name}")
+            log.info("%s: Stream %s gestartet", self.id, name)
+
+    async def _stream_loop(self, name: str) -> None:
+        delay = 5
+        while True:
+            try:
+                async for ev in getattr(self.vehicle, f"stream_{name}")():
+                    delay = 5
+                    self.publish_model(name, ev)
+                    self.emit("last_update", int(time.time()))
+                log.warning("%s: Stream %s beendet", self.id, name)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                log.warning("%s: Stream %s: %s: %s", self.id, name, type(exc).__name__, exc)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 300)
+
+    # -- polling --
+    async def _poll_once(self) -> None:
+        now = time.time()
+        sections = {n: FAST[n] for n in (CHARGING if self.mode == "charging" else FAST)}
+        if now - self._last_full >= self.bridge.cfg["polling"]["full_refresh_s"]:
+            for name, method in SLOW.items():
+                fails, last = self._slow_fails.get(name, (0, 0.0))
+                if fails < SLOW_MAX_FAILS or now - last >= SLOW_RETRY_S:
+                    sections[name] = method
+            self._last_full = now
+        ok = 0
+        for name, method in sections.items():
+            try:
+                res = await asyncio.wait_for(getattr(self.vehicle, method)(), CALL_TIMEOUT)
+                self.publish_model(name, res)
+                ok += 1
+                if self._slow_fails.pop(name, None) and name in SLOW:
+                    log.info("%s: Abschnitt %s liefert wieder Daten", self.id, name)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                self._poll_failed(name, exc, now)
+        self.emit("last_poll", int(time.time()))
+        log.debug("%s: Poll (%s): %d/%d Abschnitte ok", self.id, self.mode, ok, len(sections))
+
+    def _poll_failed(self, name: str, exc: Exception, now: float) -> None:
+        detail = f"{type(exc).__name__}: {exc}"
+        if name not in SLOW:
+            log.warning("%s: Poll %s: %s", self.id, name, detail)
+            return
+        fails = self._slow_fails.get(name, (0, 0.0))[0] + 1
+        self._slow_fails[name] = (fails, now)
+        if fails < SLOW_MAX_FAILS:
+            log.warning("%s: Poll %s: %s", self.id, name, detail)
+        elif fails == SLOW_MAX_FAILS:
+            log.warning("%s: Poll %s: %s - %d Fehler in Folge, das Fahrzeug bietet diesen Dienst "
+                        "wohl nicht an; nur noch einmal taeglich versucht", self.id, name, detail, fails)
+        else:
+            log.debug("%s: Poll %s (ausgesetzt): %s", self.id, name, detail)
+
+    async def _poll_loop(self) -> None:
+        pc = self.bridge.cfg["polling"]
+        interval = {"home": pc["home_s"], "away": pc["away_s"], "charging": pc["charging_s"]}
+        while True:
+            self._wake.clear()
+            await self._poll_once()
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._wake.wait(), interval[self.mode])
+
+    # -- commands --
+    async def _cmd_loop(self) -> None:
+        v = self.vehicle
+        table = {
+            "lock": lambda p: v.lock(),
+            "unlock": lambda p: v.unlock(),
+            "climate_start": lambda p: v.start_climate(temperature=_num(p, 21.0, 15.0, 28.0)),
+            "climate_stop": lambda p: v.stop_climate(),
+            "target_soc": lambda p: v.set_target_soc(int(_num(p, None, 20, 100))),
+            "amp_limit": lambda p: v.set_amp_limit(int(_num(p, None, 6, 32))),
+            "honk_flash": lambda p: v.honk_flash(),
+        }
+        while True:
+            name, payload = await self.cmds.get()
+            ps = self.bridge.cfg["polestar"]
+            res = {"cmd": name, "ok": False, "t": int(time.time())}
+            try:
+                if name == "refresh":
+                    self._wake.set()
+                    res["ok"] = True
+                elif name not in table:
+                    res["error"] = "unknown command"
+                elif not ps.get("allow_commands"):
+                    res["error"] = "commands disabled in config"
+                elif name == "unlock" and not ps.get("allow_unlock"):
+                    res["error"] = "unlock disabled in config"
+                else:
+                    resp = await asyncio.wait_for(table[name](payload), CALL_TIMEOUT)
+                    accepted, status, message = command_outcome(resp)
+                    res["ok"] = accepted
+                    if status:
+                        res["status"] = status
+                    if not accepted:
+                        res["error"] = message or f"refused by vehicle ({status})"
+                    self._wake.set()  # re-read state right after a command
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                res["error"] = f"{type(exc).__name__}: {exc}"
+            log.info("%s: Befehl %s: %s", self.id, name, res)
+            self.emit("cmd_result", json.dumps(res))
 
 
 # ------------------------------------------------------------------ bridge ---
 
 class Bridge:
+    """The account: one Polestar session, MQTT, and one VehicleWorker per car."""
+
     def __init__(self, cfg: dict, config_path: Path, publisher, opener):
         self.cfg = cfg
         self.config_path = config_path
         self.pub = publisher
         self.opener = opener
-        self.mode = cfg["default_mode"] if cfg["default_mode"] in MODES else "away"
-        self.vehicle = None
+        self.workers: dict[str, VehicleWorker] = {}
         self.loop: asyncio.AbstractEventLoop | None = None
-        self._wake = asyncio.Event()
-        self._cmds: asyncio.Queue = asyncio.Queue()
-        self._streams: dict[str, asyncio.Task] = {}
-        self._last_full = 0.0
-        # SLOW section -> (consecutive failures, time of the last attempt)
-        self._slow_fails: dict[str, tuple[int, float]] = {}
         self._stop = asyncio.Event()
         # Snapshot of everything published, for the web UI and the healthcheck
         # (no MQTT client needed on the Perl side). Lives on tmpfs: no SD wear.
@@ -435,6 +722,26 @@ class Bridge:
             await asyncio.sleep(3)
             self.write_snapshot()
 
+    def state(self, text: str) -> None:
+        log.info("state: %s", text)
+        self.emit("state", text, retain=True)
+
+    # -- vehicles --
+    def worker(self, vid: str, entry: dict | None = None) -> VehicleWorker:
+        w = self.workers.get(vid)
+        if w is None:
+            w = self.workers[vid] = VehicleWorker(self, vid, entry)
+            w.announce()
+            w.set_state("offline")
+        return w
+
+    def sync_workers(self) -> None:
+        """A worker for every configured vehicle; picture/entry refreshed from cfg."""
+        for e in self.cfg["vehicles"]:
+            w = self.worker(e["id"], e)
+            w.entry = e
+            w.announce()
+
     # -- incoming MQTT (called from paho thread) --
     def handle_message_threadsafe(self, topic: str, payload: str) -> None:
         if self.loop:
@@ -442,165 +749,33 @@ class Bridge:
 
     def handle_message(self, topic: str, payload: str) -> None:
         sub = topic[len(self.pub.prefix):] if topic.startswith(self.pub.prefix) else topic
-        if sub == "set/mode":
-            self.set_mode(payload)
-        elif sub.startswith("cmd/"):
-            self._cmds.put_nowait((sub[4:], payload))
-
-    def set_mode(self, raw: str) -> None:
-        mode = MODE_ALIASES.get(raw.strip(), raw.strip().lower())
-        if mode not in MODES:
-            log.warning("ungueltiger Modus %r", raw)
-            return
-        if mode != self.mode:
-            log.info("Modus %s -> %s", self.mode, mode)
-            self.mode = mode
-            self._apply_streams()
-            self._wake.set()
-        self.emit("mode", self.mode, retain=True)
-
-    # -- publishing --
-    def publish_model(self, section: str, model) -> None:
-        for sub, val in flatten(model, section):
-            self.emit(sub, val)
-
-    def state(self, text: str) -> None:
-        log.info("state: %s", text)
-        self.emit("state", text, retain=True)
-
-    # -- streams --
-    def _apply_streams(self) -> None:
-        if self.vehicle is None:
-            return
-        wanted = set(STREAMS) if self.mode == "away" else set()
-        for name in list(self._streams):
-            if name not in wanted:
-                self._streams.pop(name).cancel()
-                log.info("Stream %s gestoppt", name)
-        for name in wanted - set(self._streams):
-            self._streams[name] = asyncio.create_task(self._stream_loop(name), name=f"stream-{name}")
-            log.info("Stream %s gestartet", name)
-
-    async def _stream_loop(self, name: str) -> None:
-        delay = 5
-        while True:
-            try:
-                async for ev in getattr(self.vehicle, f"stream_{name}")():
-                    delay = 5
-                    self.publish_model(name, ev)
-                    self.emit("last_update", int(time.time()))
-                log.warning("Stream %s beendet", name)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                log.warning("Stream %s: %s: %s", name, type(exc).__name__, exc)
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, 300)
-
-    # -- polling --
-    async def _poll_once(self) -> None:
-        now = time.time()
-        sections = {n: FAST[n] for n in (CHARGING if self.mode == "charging" else FAST)}
-        if now - self._last_full >= self.cfg["polling"]["full_refresh_s"]:
-            for name, method in SLOW.items():
-                fails, last = self._slow_fails.get(name, (0, 0.0))
-                if fails < SLOW_MAX_FAILS or now - last >= SLOW_RETRY_S:
-                    sections[name] = method
-            self._last_full = now
-        ok = 0
-        for name, method in sections.items():
-            try:
-                res = await asyncio.wait_for(getattr(self.vehicle, method)(), CALL_TIMEOUT)
-                self.publish_model(name, res)
-                ok += 1
-                if self._slow_fails.pop(name, None) and name in SLOW:
-                    log.info("Abschnitt %s liefert wieder Daten", name)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                self._poll_failed(name, exc, now)
-        self.emit("last_poll", int(time.time()))
-        log.debug("Poll (%s): %d/%d Abschnitte ok", self.mode, ok, len(sections))
-
-    def _poll_failed(self, name: str, exc: Exception, now: float) -> None:
-        detail = f"{type(exc).__name__}: {exc}"
-        if name not in SLOW:
-            log.warning("Poll %s: %s", name, detail)
-            return
-        fails = self._slow_fails.get(name, (0, 0.0))[0] + 1
-        self._slow_fails[name] = (fails, now)
-        if fails < SLOW_MAX_FAILS:
-            log.warning("Poll %s: %s", name, detail)
-        elif fails == SLOW_MAX_FAILS:
-            log.warning("Poll %s: %s - %d Fehler in Folge, das Fahrzeug bietet diesen Dienst "
-                        "wohl nicht an; nur noch einmal taeglich versucht", name, detail, fails)
-        else:
-            log.debug("Poll %s (ausgesetzt): %s", name, detail)
-
-    async def _poll_loop(self) -> None:
-        pc = self.cfg["polling"]
-        interval = {"home": pc["home_s"], "away": pc["away_s"], "charging": pc["charging_s"]}
-        while True:
-            self._wake.clear()
-            await self._poll_once()
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self._wake.wait(), interval[self.mode])
-
-    # -- commands --
-    async def _cmd_loop(self) -> None:
-        ps = self.cfg["polestar"]
-        v = self.vehicle
-        table = {
-            "lock": lambda p: v.lock(),
-            "unlock": lambda p: v.unlock(),
-            "climate_start": lambda p: v.start_climate(temperature=_num(p, 21.0, 15.0, 28.0)),
-            "climate_stop": lambda p: v.stop_climate(),
-            "target_soc": lambda p: v.set_target_soc(int(_num(p, None, 20, 100))),
-            "amp_limit": lambda p: v.set_amp_limit(int(_num(p, None, 6, 32))),
-            "honk_flash": lambda p: v.honk_flash(),
-        }
-        while True:
-            name, payload = await self._cmds.get()
-            res = {"cmd": name, "ok": False, "t": int(time.time())}
-            try:
-                if name == "refresh":
-                    self._wake.set()
-                    res["ok"] = True
-                elif name not in table:
-                    res["error"] = "unknown command"
-                elif not ps.get("allow_commands"):
-                    res["error"] = "commands disabled in config"
-                elif name == "unlock" and not ps.get("allow_unlock"):
-                    res["error"] = "unlock disabled in config"
-                else:
-                    resp = await asyncio.wait_for(table[name](payload), CALL_TIMEOUT)
-                    accepted, status, message = command_outcome(resp)
-                    res["ok"] = accepted
-                    if status:
-                        res["status"] = status
-                    if not accepted:
-                        res["error"] = message or f"refused by vehicle ({status})"
-                    self._wake.set()  # re-read state right after a command
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                res["error"] = f"{type(exc).__name__}: {exc}"
-            log.info("Befehl %s: %s", name, res)
-            self.emit("cmd_result", json.dumps(res))
+        parts = sub.split("/")
+        if sub == "set/mode":                       # all vehicles
+            for w in self.workers.values():
+                w.set_mode(payload)
+        elif len(parts) == 2 and parts[0] == "cmd":  # only unambiguous with one car online
+            online = [w for w in self.workers.values() if w.vehicle is not None]
+            if len(online) == 1:
+                online[0].submit(parts[1], payload)
+            else:
+                why = "no vehicle online" if not online else "several vehicles: use <vehicle>/cmd/..."
+                self.emit("cmd_result", json.dumps({"cmd": parts[1], "ok": False, "t": int(time.time()),
+                                                    "error": why}))
+        elif len(parts) >= 3 and parts[0] in self.workers:
+            w = self.workers[parts[0]]
+            if parts[1:] == ["set", "mode"]:
+                w.set_mode(payload)
+            elif parts[1] == "cmd" and len(parts) == 3:
+                w.submit(parts[2], payload)
 
     # -- main --
     async def run(self) -> None:
         self.loop = asyncio.get_running_loop()
         self.pub.start(self.handle_message_threadsafe)
-        self.emit("mode", self.mode, retain=True)
+        for sub in LEGACY_RETAINED:   # single-vehicle layout before 0.4.0
+            self.clear(sub)
         self.emit("info/lib_version", lib_version(), retain=True)
-        image = vehicle_image_url(self.cfg)
-        if image:
-            self.emit("info/image_url", image, retain=True)
-            self.emit("info/image_rotate", vehicle_image_rotate(self.cfg), retain=True)
-        else:
-            self.clear("info/image_url")
-            self.clear("info/image_rotate")
+        self.sync_workers()
         snap_task = asyncio.create_task(self._snapshot_loop(), name="snapshot")
         backoff = 15
         try:
@@ -610,33 +785,13 @@ class Bridge:
                     self.state("unconfigured")
                     await self._sleep(30)
                     self.cfg = load_config(self.config_path)
+                    self.sync_workers()
                     continue
                 try:
                     self.state("connecting")
-                    async with self.opener(self.cfg, self.config_path) as vehicle:
-                        self.vehicle = vehicle
+                    async with self.opener(self.cfg, self.config_path) as cars:
+                        await self._session(list(cars or []))
                         backoff = 15
-                        self.emit("info/vin", vehicle.vin, retain=True)
-                        self.emit("info/model", getattr(vehicle, "model_name", "") or "", retain=True)
-                        self.emit("info/model_year", getattr(vehicle, "model_year", "") or "", retain=True)
-                        self.state("online")
-                        self.clear("error")  # the last session's error is history now
-                        tasks =[asyncio.create_task(self._poll_loop(), name="poll"),
-                                 asyncio.create_task(self._cmd_loop(), name="cmd")]
-                        self._apply_streams()
-                        try:
-                            done, _ = await asyncio.wait(tasks + [asyncio.create_task(self._stop.wait())],
-                                                         return_when=asyncio.FIRST_COMPLETED)
-                            for t in done:
-                                if t.get_name() in ("poll", "cmd"):
-                                    t.result()
-                        finally:
-                            for t in tasks:
-                                t.cancel()
-                            for t in list(self._streams.values()):
-                                t.cancel()
-                            self._streams.clear()
-                            self.vehicle = None
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001
@@ -654,10 +809,46 @@ class Bridge:
                     await self._sleep(backoff)
                     backoff = min(backoff * 2, 1800)
                     self.cfg = load_config(self.config_path)
+                    self.sync_workers()
         finally:
             snap_task.cancel()
             self.write_snapshot()
             self.pub.stop()
+
+    async def _session(self, cars: list) -> None:
+        if not cars:
+            raise NoVehicle("kein Fahrzeug im Polestar-Konto")
+        configured = {e["id"] for e in self.cfg["vehicles"]}
+        tasks: list[asyncio.Task] = []
+        listing = []
+        for vid, car in assign_vehicles(self.cfg["vehicles"], cars).items():
+            w = self.worker(vid)
+            if car is None:
+                log.warning("%s: konfiguriertes Fahrzeug nicht im Polestar-Konto", vid)
+                w.set_state("not_found")
+                continue
+            if vid not in configured and len(cars) > 1:
+                log.info("%s: %s (%s) ohne eigenen Eintrag - Kennung und VIN in den Einstellungen "
+                         "festlegen, damit die Zuordnung stabil bleibt", vid, getattr(car, "model_name", ""), car.vin)
+            tasks += w.attach(car)
+            listing.append({"id": vid, "vin": car.vin, "model": getattr(car, "model_name", "") or "",
+                            "model_year": getattr(car, "model_year", "") or "", "configured": vid in configured})
+        self.emit("vehicles", json.dumps(listing, ensure_ascii=False), retain=True)
+        self.state("online")
+        self.clear("error")  # the last session's error is history now
+        stop_task = asyncio.create_task(self._stop.wait(), name="stop")
+        try:
+            done, _ = await asyncio.wait(tasks + [stop_task], return_when=asyncio.FIRST_COMPLETED)
+            for t in done:
+                if t is not stop_task:
+                    t.result()  # re-raises the error of a crashed vehicle loop
+        finally:
+            stop_task.cancel()
+            for t in tasks:
+                t.cancel()
+            for w in self.workers.values():
+                if w.vehicle is not None:
+                    w.detach()
 
     async def _sleep(self, seconds: float) -> None:
         with contextlib.suppress(asyncio.TimeoutError):
@@ -704,12 +895,12 @@ class _DemoBattery:
 
 
 class DemoVehicle:
-    vin = "DEMO0000000000000"
-    model_name = "Polestar 4 (Demo)"
-    model_year = 2026
-
-    def __init__(self):
-        self.soc = 62
+    def __init__(self, vin: str = "DEMXA000000000001", model_name: str = "Polestar 4 (Demo)",
+                 model_year: int = 2026, soc: int = 62):
+        self.vin = vin
+        self.model_name = model_name
+        self.model_year = model_year
+        self.soc = soc
 
     async def get_battery(self):
         return _DemoBattery(self.soc, int(self.soc * 4.5), ChargingStatus.IDLE, False)
@@ -746,9 +937,13 @@ class DemoVehicle:
         raise AttributeError(name)
 
 
+DEMO_CARS = (("DEMXA000000000001", "Polestar 4 (Demo)", 2026, 62),
+             ("DEMXA000000000002", "Polestar 2 (Demo)", 2024, 35))
+
+
 @contextlib.asynccontextmanager
 async def open_demo(cfg, config_path):
-    yield DemoVehicle()
+    yield [DemoVehicle(*c) for c in DEMO_CARS]
 
 
 # --------------------------------------------------------------------- cli ---

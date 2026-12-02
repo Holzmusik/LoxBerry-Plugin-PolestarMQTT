@@ -2,13 +2,10 @@
   "polestar": {
     "email": "",
     "password": "",
-    "vin": "",
     "allow_commands": false,
-    "allow_unlock": false,
-    "image_url": "",
-    "image_angle": 3,
-    "image_rotate": 0
+    "allow_unlock": false
   },
+  "vehicles": [],
   "mqtt": {
     "use_local_broker": true,
     "host": "",
