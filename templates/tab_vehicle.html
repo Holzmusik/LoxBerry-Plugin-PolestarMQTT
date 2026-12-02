@@ -1,0 +1,64 @@
+<div class="lb-content">
+
+<div id="br-service"></div>
+
+<div class="ps-warning">
+	<p class="ps-warning-title"><TMPL_VAR POLESTAR.WARN_TITLE></p>
+	<p><TMPL_VAR POLESTAR.WARN_BODY></p>
+	<p><TMPL_VAR POLESTAR.WARN_LIABILITY></p>
+</div>
+
+<!-- Dashboard. Filled by javascript.js from the snapshot the bridge keeps on
+     the RAM disk. The field names of the library are only known from real
+     data, so the cards are built generically from what is there. -->
+<div class="ps-hero" id="ps-hero">
+	<div class="ps-ring" id="ps-ring">
+		<svg viewBox="0 0 120 120" aria-hidden="true">
+			<circle class="ps-ring-bg" cx="60" cy="60" r="52"></circle>
+			<circle class="ps-ring-fg" id="ps-ring-fg" cx="60" cy="60" r="52"></circle>
+		</svg>
+		<div class="ps-ring-text"><span id="ps-soc">–</span><small>%</small></div>
+	</div>
+	<div class="ps-hero-info">
+		<div class="ps-chip-row">
+			<span class="ps-chip" id="ps-chip-state">…</span>
+			<span class="ps-chip" id="ps-chip-mode">…</span>
+			<span class="ps-chip" id="ps-chip-charge" style="display:none"></span>
+		</div>
+		<div class="ps-range"><span id="ps-range">–</span> <small id="ps-range-unit"></small></div>
+		<div class="ps-age" id="ps-age"></div>
+	</div>
+</div>
+
+<details class="lb-collapsible" open>
+	<summary style="font-size:1.15em; font-weight:700;"><TMPL_VAR POLESTAR.MODE_HEADING></summary>
+	<div class="lb-collapsible-content">
+		<p class="ps-hint"><TMPL_VAR POLESTAR.MODE_HINT></p>
+		<div class="ps-modes" id="ps-modes">
+			<button type="button" class="lb-btn" data-mode="away"     onclick="modeSet('away');"><TMPL_VAR POLESTAR.MODE_AWAY></button>
+			<button type="button" class="lb-btn" data-mode="home"     onclick="modeSet('home');"><TMPL_VAR POLESTAR.MODE_HOME></button>
+			<button type="button" class="lb-btn" data-mode="charging" onclick="modeSet('charging');"><TMPL_VAR POLESTAR.MODE_CHARGING></button>
+		</div>
+		<div id="ps-mode-hint" style="display:none; text-align:center; margin-top:0.5em;"></div>
+	</div>
+</details>
+
+<div id="ps-cards" class="ps-cards"></div>
+
+<details class="lb-collapsible">
+	<summary style="font-size:1.15em; font-weight:700;"><TMPL_VAR POLESTAR.TOPIC_HEADING></summary>
+	<div class="lb-collapsible-content">
+		<p class="ps-hint"><TMPL_VAR POLESTAR.TOPIC_HINT></p>
+		<div class="lb-form-row">
+			<label class="lb-form-label"><TMPL_VAR POLESTAR.TOPIC_GROUP></label>
+			<div class="lb-form-field"><span class="ps-mono" id="ps-topic" style="font-weight:700">polestar</span></div>
+			<div class="lb-form-help"><TMPL_VAR POLESTAR.TOPIC_GROUP_HELP></div>
+		</div>
+		<div class="lb-actions" style="margin-top:1em;">
+			<a class="lb-btn lb-btn-primary" href="/admin/system/mqtt-gateway.cgi?form=subscriptions" target="_blank" rel="noopener"><TMPL_VAR POLESTAR.TOPIC_OPEN></a>
+		</div>
+		<div class="lb-form-help" style="margin-top:1.2em;"><TMPL_VAR POLESTAR.TOPIC_COMMANDS_HINT></div>
+	</div>
+</details>
+
+</div>

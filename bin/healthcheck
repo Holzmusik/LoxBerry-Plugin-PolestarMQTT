@@ -1,0 +1,114 @@
+#!/usr/bin/perl
+
+# healthcheck - LoxBerry healthcheck for the Polestar MQTT plugin
+#
+# Found by the core on its own (executable "healthcheck" in <plugin>/bin).
+#   healthcheck title   -> description only
+#   healthcheck check   -> description, status and result as JSON
+# Status codes: 3 = ERROR, 4 = WARNING, 5 = OK, 6 = INFO; the lowest wins.
+#
+# Runs without side effects and without network access: it reads the snapshot
+# the bridge keeps on the RAM disk and the cache the Update tab fills.
+# Structure after bin/healthcheck of the LoxBerry MG iSMART plugin
+# (Michael Schlenstedt, Apache-2.0).
+
+use strict;
+use warnings;
+use JSON::PP;
+use FindBin;
+use lib $FindBin::Bin;
+use LoxBerry::System;
+use PolestarMQTT qw(plugin_config installed_version bridge_installed snapshot pt_trim);
+
+my $desc = 'Checks the Polestar bridge: process, software, config and cloud login';
+my $out  = JSON::PP->new->ascii->canonical;
+
+my $action = defined $ARGV[0] ? $ARGV[0] : 'check';
+if ($action ne 'check') {
+	print $out->encode({ desc => $desc });
+	exit 0;
+}
+
+my (@summary, $status);
+my $loglink = qq{ <a href="/admin/plugins/$lbpplugindir/index.cgi?form=logfiles">Log</a>.};
+
+# A manual stop is a decision, not a fault.
+if (-e "$lbpconfigdir/bridge_stopped.cfg") {
+	finish(6, 'Bridge: INFO (stopped manually).');
+}
+if (!bridge_installed()) {
+	finish(3, 'Bridge: ERROR (library not installed).' . $loglink);
+}
+
+my $cfg = plugin_config();
+my $p   = (ref($cfg->{polestar}) eq 'HASH') ? $cfg->{polestar} : {};
+if (!length(pt_trim($p->{email} // '')) || !length($p->{password} // '')) {
+	finish(6, 'Config: INFO (no Polestar ID configured yet).');
+}
+
+my $pid = bridge_pid();
+if ($pid) { area(5, "Bridge: OK (PID $pid)"); }
+else      { finish(3, 'Bridge: ERROR (not running).' . $loglink); }
+
+my $current = installed_version();
+my $cached  = cached_available();
+if (!length($current))                         { area(4, 'Software: WARNING (version unknown)'); }
+elsif (length($cached) && $cached ne $current) { area(6, "Software: INFO ($current, $cached available)"); }
+else                                           { area(5, "Software: OK ($current)"); }
+
+area(5, 'Config: OK');
+
+# Cloud: what the bridge itself reports as its state.
+my $snap  = snapshot();
+my $state = ($snap && ref($snap->{values}) eq 'HASH') ? ($snap->{values}{state} // '') : '';
+
+if    (!length($state))          { area(4, 'Cloud: WARNING (no state yet)'); }
+elsif ($state eq 'online')       { area(5, 'Cloud: OK (online)'); }
+elsif ($state eq 'auth_error')   { area(3, 'Cloud: ERROR (login failed)'); }
+elsif ($state eq 'connecting')   { area(4, 'Cloud: WARNING (connecting)'); }
+elsif ($state eq 'no_vehicle')   { area(4, 'Cloud: WARNING (no vehicle found)'); }
+else                             { area(4, "Cloud: WARNING ($state)"); }
+
+finish($status, clauses());
+
+sub bridge_pid
+{
+	my $watchdog = "$lbpbindir/watchdog.pl";
+	return 0 if (!-x $watchdog);
+	my (undef, $output) = LoxBerry::System::execute(command => "$watchdog --action=pid 2>/dev/null");
+	$output = '' if (!defined($output));
+	my ($found) = $output =~ /(\d+)/;
+	return $found ? $found : 0;
+}
+
+sub cached_available
+{
+	my $file = "/var/run/shm/$lbpplugindir/release_cache.json";
+	return '' if (!-e $file);
+	open(my $fh, '<', $file) or return '';
+	local $/;
+	my $raw = <$fh>;
+	close($fh);
+	return '' if (!defined($raw) || $raw !~ /\S/);
+	my $data = eval { JSON::PP->new->relaxed->decode($raw) };
+	return '' if ($@ || ref($data) ne 'HASH');
+	return $data->{version} // '';
+}
+
+sub area
+{
+	my ($new, $clause) = @_;
+	push @summary, $clause;
+	$status = $new if (!$status || $new < $status);
+	return;
+}
+
+sub clauses { return join(' ', map { "$_." } @summary); }
+
+sub finish
+{
+	my ($st, $result) = @_;
+	$st = 6 if (!defined($st));
+	print $out->encode({ desc => $desc, status => "$st", result => $result });
+	exit 0;
+}

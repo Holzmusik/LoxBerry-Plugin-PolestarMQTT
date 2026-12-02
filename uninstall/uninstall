@@ -1,0 +1,46 @@
+#!/bin/sh
+
+# Runs as root before the plugin is removed. Stops the bridge and deletes the
+# Python environment (including a private Python) and any upgrade backup.
+# Structure after uninstall/uninstall of the MG iSMART plugin (Apache-2.0).
+
+ARGV3=${3:?plugin folder missing}
+ARGV5=${5:?base folder missing}
+
+BINDIR="$ARGV5/bin/plugins/$ARGV3"
+DATADIR="$ARGV5/data/plugins/$ARGV3"
+RUNTIME_DIR="/var/run/shm/$ARGV3"
+WATCHDOG="$BINDIR/watchdog.pl"
+CONFIG_STASH="$ARGV5/config/plugins/.$ARGV3.upgrade"
+DATA_STASH="$ARGV5/data/plugins/.$ARGV3.upgrade"
+
+if [ -x "$WATCHDOG" ]; then
+	echo "<INFO> Stopping the bridge"
+	su loxberry -c "$WATCHDOG --action=stop" >/dev/null 2>&1 || true
+fi
+
+# Anything still running from the plugin's directories.
+for base in "$DATADIR" "$DATA_STASH"; do
+	[ -d "$base" ] || continue
+	for procdir in /proc/[0-9]*; do
+		[ -r "$procdir/cmdline" ] || continue
+		if tr '\0' ' ' <"$procdir/cmdline" 2>/dev/null | grep -q "$base/venv/bin/python"; then
+			pid="$(basename "$procdir")"
+			echo "<INFO> Ending leftover bridge process $pid"
+			kill -TERM "$pid" 2>/dev/null || true
+			sleep 1
+			[ -d "/proc/$pid" ] && kill -KILL "$pid" 2>/dev/null
+		fi
+	done
+done
+
+if [ -d "$DATADIR" ]; then
+	echo "<INFO> Removing the Python environment"
+	rm -rf "${DATADIR:?}"
+fi
+for stash in "$DATA_STASH" "$CONFIG_STASH"; do
+	[ -e "$stash" ] && rm -rf "${stash:?}"
+done
+[ -d "$RUNTIME_DIR" ] && rm -rf "${RUNTIME_DIR:?}"
+
+exit 0

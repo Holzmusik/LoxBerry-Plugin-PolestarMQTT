@@ -1,0 +1,4 @@
+# Dependencies of the bridge itself. The Polestar library is installed
+# separately (bin/polestar_pkg.sh) so it can be updated from the Update tab.
+paho-mqtt>=2.0
+cryptography>=42

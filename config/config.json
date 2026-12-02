@@ -1,0 +1,26 @@
+{
+  "polestar": {
+    "email": "",
+    "password": "",
+    "vin": "",
+    "allow_commands": false,
+    "allow_unlock": false
+  },
+  "mqtt": {
+    "use_local_broker": true,
+    "host": "",
+    "port": 1883,
+    "username": "",
+    "password": "",
+    "topic_prefix": "polestar/",
+    "client_id": "polestarmqtt"
+  },
+  "polling": {
+    "home_s": 1800,
+    "away_s": 900,
+    "charging_s": 300,
+    "full_refresh_s": 3600
+  },
+  "default_mode": "away",
+  "update_channel": "release"
+}

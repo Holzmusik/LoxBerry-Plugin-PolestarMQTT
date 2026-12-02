@@ -1,0 +1,34 @@
+#!/bin/bash
+
+# Runs as root at every LoxBerry boot (based on the approach of the MG iSMART
+# plugin, Apache-2.0).
+#
+# Hands the bridge start over to the watchdog, run as user loxberry: the bridge,
+# its PID file, its logs and the web interface then all belong to one user.
+#
+# "check", not "start": "start" is the explicit user action and clears the
+# manual-stop marker, so booting with it would restart a bridge the user
+# deliberately stopped. "check" honours the marker and skips when the software
+# is not installed or no credentials are configured.
+
+LOGFILE=REPLACELBPLOGDIR/daemon.log
+WATCHDOG=REPLACELBPBINDIR/watchdog.pl
+RUNTIME_DIR=/var/run/shm/REPLACELBPPLUGINDIR
+
+mkdir -p "$(dirname "$LOGFILE")"
+echo "$(date) - Start Init" >>$LOGFILE
+
+# The runtime directory lives on a tmpfs and is gone after a reboot.
+mkdir -p "$RUNTIME_DIR"
+chown loxberry:loxberry "$RUNTIME_DIR"
+chmod 0750 "$RUNTIME_DIR"
+
+if [ -x "$WATCHDOG" ]; then
+	echo "$(date) - Starting the bridge through the plugin watchdog" >>$LOGFILE
+	su loxberry -c "$WATCHDOG --action=check" >>$LOGFILE 2>&1
+else
+	echo "$(date) - Watchdog not found: $WATCHDOG" >>$LOGFILE
+fi
+
+echo "$(date) - End Init" >>$LOGFILE
+exit 0

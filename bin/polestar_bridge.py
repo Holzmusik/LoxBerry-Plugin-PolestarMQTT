@@ -1,0 +1,722 @@
+#!/usr/bin/env python3
+"""Polestar <-> MQTT bridge (LoxBerry plugin "polestarmqtt").
+
+Pure protocol bridge: no decision logic. Loxone decides, the bridge reacts to
+three things published on MQTT:
+
+    <prefix>set/mode        away | home | charging   (or 0 | 1 | 2)
+    <prefix>cmd/<name>      lock unlock climate_start climate_stop target_soc
+                            amp_limit honk_flash refresh
+    (state is published below <prefix>, e.g. <prefix>battery/charge_level)
+
+Modes control how aggressively the car is queried:
+    away      streams (battery, exterior, location) + backup poll every away_s
+    home      no streams, poll every home_s
+    charging  no streams, poll battery+availability every charging_s
+
+Uses the unofficial Polestar API (reverse engineered, may break any time).
+
+Usage:
+    polestar_bridge.py run [--demo] [--print]
+    polestar_bridge.py encrypt|decrypt          # stdin -> stdout, uses secret.key next to config
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import contextlib
+import dataclasses
+import enum
+import json
+import logging
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+log = logging.getLogger("polestarmqtt")
+
+LBHOME = Path(os.environ.get("LBHOMEDIR", "/opt/loxberry"))
+DEFAULT_CONFIG_PATH = LBHOME / "config/plugins/polestarmqtt/config.json"
+
+DEFAULT_CONFIG = {
+    "polestar": {"email": "", "password": "", "vin": "", "allow_commands": False, "allow_unlock": False},
+    "mqtt": {"use_local_broker": True, "host": "", "port": 1883, "username": "", "password": "",
+             "topic_prefix": "polestar/", "client_id": "polestarmqtt"},
+    "polling": {"home_s": 1800, "away_s": 900, "charging_s": 300, "full_refresh_s": 3600},
+    "default_mode": "away",
+}
+
+MODES = ("away", "home", "charging")
+MODE_ALIASES = {"0": "away", "1": "home", "2": "charging"}
+
+# section name -> Vehicle method (read-only)
+FAST = {
+    "availability": "get_availability",
+    "battery": "get_battery",
+    "exterior": "get_exterior",
+    "location": "get_location",
+    "parked_location": "get_parked_location",
+}
+CHARGING = ("availability", "battery")
+SLOW = {
+    "odometer": "get_odometer",
+    "health": "get_health",
+    "climate": "get_climate",
+    "target_soc": "get_target_soc",
+    "amp_limit": "get_amp_limit",
+    "weather": "get_weather",
+}
+STREAMS = ("battery", "exterior", "location")  # Vehicle.stream_<name>
+
+CALL_TIMEOUT = 30
+
+# Not every model offers every service (the Polestar 4 has no amp limit, for
+# example). A SLOW section that fails this many times in a row is assumed to be
+# unsupported: it is then only retried once a day, and quietly.
+SLOW_MAX_FAILS = 3
+SLOW_RETRY_S = 86400
+
+# Command outcome. The library does NOT raise when the car refuses a command;
+# the refusal is a status inside the response. Two shapes exist:
+#   .response         InvocationResponse, .status is an InvocationStatus
+#                     (lock, unlock, climate, honk_flash)
+#   .response_status  ResponseStatus, .status is a ResponseStatusCode
+#                     (target_soc, amp_limit)
+# SENT counts as accepted, like the library's own CHRONOS_SUCCESS_STATES: the
+# command left the cloud, the car confirms later through the regular state.
+INVOCATION_OK = {"SENT", "DELIVERED", "SUCCESS"}
+RESPONSE_STATUS_OK = {"SUCCESS", "WARNING"}
+
+
+def command_outcome(resp) -> tuple[bool, str, str]:
+    """(accepted, status name, message) for a command response."""
+    inv = getattr(resp, "response", None)
+    if inv is not None and hasattr(inv, "status"):
+        name = getattr(inv.status, "name", str(inv.status))
+        return name in INVOCATION_OK, name, getattr(inv, "message", "") or ""
+    rs = getattr(resp, "response_status", None)
+    if rs is not None and hasattr(rs, "status"):
+        name = getattr(rs.status, "name", str(rs.status))
+        return name in RESPONSE_STATUS_OK, name, ""
+    if hasattr(resp, "response") or hasattr(resp, "response_status"):
+        # The right shape, but the car sent no status at all.
+        return False, "NO_RESPONSE", ""
+    return True, "", ""  # an unknown shape (or demo): nothing to judge by
+
+
+# ---------------------------------------------------------------- config -----
+
+def _merge(base: dict, over: dict) -> dict:
+    out = dict(base)
+    for k, v in over.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def load_config(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError:
+        data = {}
+    return _merge(DEFAULT_CONFIG, data)
+
+
+# ---------------------------------------------------------------- secrets ----
+# AES-256-GCM, key in secret.key next to config.json (same scheme as easeemqtt).
+# Stored form: "enc:" + base64(nonce12 || ciphertext || tag).
+
+def _key(config_path: Path, create: bool) -> bytes:
+    kp = config_path.parent / "secret.key"
+    if kp.exists() and kp.stat().st_size == 32:
+        return kp.read_bytes()
+    if not create:
+        raise FileNotFoundError(kp)
+    key = os.urandom(32)
+    fd = os.open(kp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(key)
+    return key
+
+
+def encrypt(config_path: Path, plaintext: str) -> str:
+    if not plaintext:
+        return ""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    nonce = os.urandom(12)
+    ct = AESGCM(_key(config_path, True)).encrypt(nonce, plaintext.encode(), None)
+    return "enc:" + base64.b64encode(nonce + ct).decode()
+
+
+def decrypt(config_path: Path, value: str) -> str:
+    if not value.startswith("enc:"):
+        return value  # plaintext (hand-edited config)
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    raw = base64.b64decode(value[4:])
+    return AESGCM(_key(config_path, False)).decrypt(raw[:12], raw[12:], None).decode()
+
+
+# ---------------------------------------------------------------- flatten ----
+
+def _join(prefix: str, name: str) -> str:
+    return f"{prefix}/{name}" if prefix else name
+
+
+def flatten(obj, prefix: str = ""):
+    """Yield (subtopic, scalar) pairs. IntEnums give value + <name>_name."""
+    if obj is None:
+        return
+    if isinstance(obj, enum.Enum):
+        if isinstance(obj, int):
+            yield prefix, int(obj.value)
+            yield f"{prefix}_name", obj.name
+        else:
+            yield prefix, obj.name
+        return
+    if isinstance(obj, bool):
+        yield prefix, int(obj)
+        return
+    if isinstance(obj, (int, float, str)):
+        yield prefix, obj
+        return
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        for f in dataclasses.fields(obj):
+            yield from flatten(getattr(obj, f.name), _join(prefix, f.name))
+        return
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            yield from flatten(v, _join(prefix, str(k)))
+        return
+    if isinstance(obj, (list, tuple)):
+        for i, v in enumerate(obj):
+            yield from flatten(v, _join(prefix, str(i)))
+        return
+    if isinstance(obj, (bytes, bytearray)):
+        return
+    yield prefix, str(obj)
+
+
+def fmt(value) -> str:
+    if isinstance(value, float):
+        return repr(round(value, 6))
+    return str(value)
+
+
+# ---------------------------------------------------------- MQTT publishers --
+
+def resolve_broker(cfg: dict) -> dict:
+    # The watchdog hands over the broker details LoxBerry currently has
+    # (LoxBerry::IO::mqtt_connectiondetails) - they always win.
+    if os.environ.get("POLESTARMQTT_MQTT_HOST"):
+        return {"host": os.environ["POLESTARMQTT_MQTT_HOST"],
+                "port": int(os.environ.get("POLESTARMQTT_MQTT_PORT") or 1883),
+                "username": os.environ.get("POLESTARMQTT_MQTT_USER", ""),
+                "password": os.environ.get("POLESTARMQTT_MQTT_PASS", "")}
+    m = cfg["mqtt"]
+    if m.get("use_local_broker", True) or not m.get("host"):
+        try:
+            g = json.loads((LBHOME / "config/system/general.json").read_text()).get("Mqtt", {})
+            if g.get("Brokerhost"):
+                return {"host": g["Brokerhost"], "port": int(g.get("Brokerport") or 1883),
+                        "username": g.get("Brokeruser", ""), "password": g.get("Brokerpass", "")}
+        except (OSError, ValueError) as exc:
+            log.warning("general.json nicht lesbar: %s", exc)
+        if m.get("use_local_broker", True):
+            return {"host": "localhost", "port": 1883, "username": "", "password": ""}
+    return {"host": m["host"], "port": int(m.get("port") or 1883),
+            "username": m.get("username", ""), "password": m.get("password", "")}
+
+
+class MqttPublisher:
+    def __init__(self, cfg: dict, config_path: Path):
+        self.prefix = _prefix(cfg)
+        self.cfg = cfg
+        self.config_path = config_path
+        self.client = None
+
+    def start(self, handler) -> None:
+        import paho.mqtt.client as mqtt
+        b = resolve_broker(self.cfg)
+        pw = b["password"]
+        try:
+            pw = decrypt(self.config_path, pw)
+        except Exception:  # noqa: BLE001
+            pass
+        c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=self.cfg["mqtt"].get("client_id") or "polestarmqtt")
+        if b["username"]:
+            c.username_pw_set(b["username"], pw)
+        c.will_set(self.prefix + "status", "offline", retain=True)
+        prefix = self.prefix
+
+        def on_connect(cl, _u, _f, rc, _p=None):
+            log.info("MQTT verbunden (%s:%s) rc=%s", b["host"], b["port"], rc)
+            cl.subscribe(prefix + "set/#")
+            cl.subscribe(prefix + "cmd/#")
+            cl.publish(prefix + "status", "online", retain=True)
+
+        c.on_connect = on_connect
+        c.on_message = lambda _c, _u, m: handler(m.topic, m.payload.decode(errors="replace").strip())
+        c.reconnect_delay_set(2, 60)
+        c.connect_async(b["host"], b["port"], 30)
+        c.loop_start()
+        self.client = c
+
+    def publish(self, sub: str, value, retain: bool = False) -> None:
+        if self.client:
+            self.client.publish(self.prefix + sub, fmt(value), retain=retain)
+
+    def stop(self) -> None:
+        if self.client:
+            self.client.publish(self.prefix + "status", "offline", retain=True).wait_for_publish(3)
+            self.client.loop_stop()
+            self.client.disconnect()
+
+
+class PrintPublisher:
+    """For --print / tests: no broker, just stdout. Records everything."""
+
+    def __init__(self, cfg: dict):
+        self.prefix = _prefix(cfg)
+        self.sent: list[tuple[str, str]] = []
+        self.handler = None
+
+    def start(self, handler) -> None:
+        self.handler = handler
+
+    def publish(self, sub: str, value, retain: bool = False) -> None:
+        self.sent.append((sub, fmt(value)))
+        print(f"{self.prefix}{sub} = {fmt(value)}{'  [retain]' if retain else ''}", flush=True)
+
+    def stop(self) -> None:
+        pass
+
+
+def _prefix(cfg: dict) -> str:
+    p = cfg["mqtt"].get("topic_prefix") or "polestar/"
+    return p if p.endswith("/") else p + "/"
+
+
+# ----------------------------------------------------------------- vehicle ---
+
+class NoVehicle(Exception):
+    pass
+
+
+@contextlib.asynccontextmanager
+async def open_real(cfg: dict, config_path: Path):
+    from polestar_api import PolestarApi
+    from polestar_api.auth import FileTokenStore
+
+    ps = cfg["polestar"]
+    password = decrypt(config_path, ps["password"])
+    store = FileTokenStore(config_path.parent / "token.json")
+    async with PolestarApi(ps["email"], password, token_store=store) as api:
+        vehicles = await api.get_vehicles()
+        if ps.get("vin"):
+            vehicles = [v for v in vehicles if v.vin == ps["vin"]]
+        if not vehicles:
+            raise NoVehicle("kein Fahrzeug im Polestar-Konto" + (f" mit VIN {ps['vin']}" if ps.get("vin") else ""))
+        yield vehicles[0]
+
+
+# ------------------------------------------------------------------ bridge ---
+
+class Bridge:
+    def __init__(self, cfg: dict, config_path: Path, publisher, opener):
+        self.cfg = cfg
+        self.config_path = config_path
+        self.pub = publisher
+        self.opener = opener
+        self.mode = cfg["default_mode"] if cfg["default_mode"] in MODES else "away"
+        self.vehicle = None
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self._wake = asyncio.Event()
+        self._cmds: asyncio.Queue = asyncio.Queue()
+        self._streams: dict[str, asyncio.Task] = {}
+        self._last_full = 0.0
+        # SLOW section -> (consecutive failures, time of the last attempt)
+        self._slow_fails: dict[str, tuple[int, float]] = {}
+        self._stop = asyncio.Event()
+        # Snapshot of everything published, for the web UI and the healthcheck
+        # (no MQTT client needed on the Perl side). Lives on tmpfs: no SD wear.
+        self.snapshot: dict[str, str] = {}
+        self._dirty = False
+        rd = os.environ.get("POLESTARMQTT_RUNDIR")
+        self.snapshot_file = Path(rd) / "state.json" if rd else None
+
+    def emit(self, sub: str, value, retain: bool = False) -> None:
+        self.pub.publish(sub, value, retain)
+        self.snapshot[sub] = fmt(value)
+        self._dirty = True
+
+    def write_snapshot(self) -> None:
+        if not self.snapshot_file or not self._dirty:
+            return
+        data = {"updated": int(time.time()), "pid": os.getpid(), "lib_version": lib_version(),
+                "values": self.snapshot}
+        tmp = self.snapshot_file.with_suffix(".tmp")
+        try:
+            tmp.write_text(json.dumps(data, ensure_ascii=False))
+            tmp.replace(self.snapshot_file)
+            self._dirty = False
+        except OSError as exc:
+            log.warning("state.json nicht schreibbar: %s", exc)
+
+    async def _snapshot_loop(self) -> None:
+        while True:
+            await asyncio.sleep(3)
+            self.write_snapshot()
+
+    # -- incoming MQTT (called from paho thread) --
+    def handle_message_threadsafe(self, topic: str, payload: str) -> None:
+        if self.loop:
+            self.loop.call_soon_threadsafe(self.handle_message, topic, payload)
+
+    def handle_message(self, topic: str, payload: str) -> None:
+        sub = topic[len(self.pub.prefix):] if topic.startswith(self.pub.prefix) else topic
+        if sub == "set/mode":
+            self.set_mode(payload)
+        elif sub.startswith("cmd/"):
+            self._cmds.put_nowait((sub[4:], payload))
+
+    def set_mode(self, raw: str) -> None:
+        mode = MODE_ALIASES.get(raw.strip(), raw.strip().lower())
+        if mode not in MODES:
+            log.warning("ungueltiger Modus %r", raw)
+            return
+        if mode != self.mode:
+            log.info("Modus %s -> %s", self.mode, mode)
+            self.mode = mode
+            self._apply_streams()
+            self._wake.set()
+        self.emit("mode", self.mode, retain=True)
+
+    # -- publishing --
+    def publish_model(self, section: str, model) -> None:
+        for sub, val in flatten(model, section):
+            self.emit(sub, val)
+
+    def state(self, text: str) -> None:
+        log.info("state: %s", text)
+        self.emit("state", text, retain=True)
+
+    # -- streams --
+    def _apply_streams(self) -> None:
+        if self.vehicle is None:
+            return
+        wanted = set(STREAMS) if self.mode == "away" else set()
+        for name in list(self._streams):
+            if name not in wanted:
+                self._streams.pop(name).cancel()
+                log.info("Stream %s gestoppt", name)
+        for name in wanted - set(self._streams):
+            self._streams[name] = asyncio.create_task(self._stream_loop(name), name=f"stream-{name}")
+            log.info("Stream %s gestartet", name)
+
+    async def _stream_loop(self, name: str) -> None:
+        delay = 5
+        while True:
+            try:
+                async for ev in getattr(self.vehicle, f"stream_{name}")():
+                    delay = 5
+                    self.publish_model(name, ev)
+                    self.emit("last_update", int(time.time()))
+                log.warning("Stream %s beendet", name)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Stream %s: %s: %s", name, type(exc).__name__, exc)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 300)
+
+    # -- polling --
+    async def _poll_once(self) -> None:
+        now = time.time()
+        sections = {n: FAST[n] for n in (CHARGING if self.mode == "charging" else FAST)}
+        if now - self._last_full >= self.cfg["polling"]["full_refresh_s"]:
+            for name, method in SLOW.items():
+                fails, last = self._slow_fails.get(name, (0, 0.0))
+                if fails < SLOW_MAX_FAILS or now - last >= SLOW_RETRY_S:
+                    sections[name] = method
+            self._last_full = now
+        ok = 0
+        for name, method in sections.items():
+            try:
+                res = await asyncio.wait_for(getattr(self.vehicle, method)(), CALL_TIMEOUT)
+                self.publish_model(name, res)
+                ok += 1
+                if self._slow_fails.pop(name, None) and name in SLOW:
+                    log.info("Abschnitt %s liefert wieder Daten", name)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                self._poll_failed(name, exc, now)
+        self.emit("last_poll", int(time.time()))
+        log.debug("Poll (%s): %d/%d Abschnitte ok", self.mode, ok, len(sections))
+
+    def _poll_failed(self, name: str, exc: Exception, now: float) -> None:
+        detail = f"{type(exc).__name__}: {exc}"
+        if name not in SLOW:
+            log.warning("Poll %s: %s", name, detail)
+            return
+        fails = self._slow_fails.get(name, (0, 0.0))[0] + 1
+        self._slow_fails[name] = (fails, now)
+        if fails < SLOW_MAX_FAILS:
+            log.warning("Poll %s: %s", name, detail)
+        elif fails == SLOW_MAX_FAILS:
+            log.warning("Poll %s: %s - %d Fehler in Folge, das Fahrzeug bietet diesen Dienst "
+                        "wohl nicht an; nur noch einmal taeglich versucht", name, detail, fails)
+        else:
+            log.debug("Poll %s (ausgesetzt): %s", name, detail)
+
+    async def _poll_loop(self) -> None:
+        pc = self.cfg["polling"]
+        interval = {"home": pc["home_s"], "away": pc["away_s"], "charging": pc["charging_s"]}
+        while True:
+            self._wake.clear()
+            await self._poll_once()
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._wake.wait(), interval[self.mode])
+
+    # -- commands --
+    async def _cmd_loop(self) -> None:
+        ps = self.cfg["polestar"]
+        v = self.vehicle
+        table = {
+            "lock": lambda p: v.lock(),
+            "unlock": lambda p: v.unlock(),
+            "climate_start": lambda p: v.start_climate(temperature=_num(p, 21.0, 15.0, 28.0)),
+            "climate_stop": lambda p: v.stop_climate(),
+            "target_soc": lambda p: v.set_target_soc(int(_num(p, None, 20, 100))),
+            "amp_limit": lambda p: v.set_amp_limit(int(_num(p, None, 6, 32))),
+            "honk_flash": lambda p: v.honk_flash(),
+        }
+        while True:
+            name, payload = await self._cmds.get()
+            res = {"cmd": name, "ok": False, "t": int(time.time())}
+            try:
+                if name == "refresh":
+                    self._wake.set()
+                    res["ok"] = True
+                elif name not in table:
+                    res["error"] = "unknown command"
+                elif not ps.get("allow_commands"):
+                    res["error"] = "commands disabled in config"
+                elif name == "unlock" and not ps.get("allow_unlock"):
+                    res["error"] = "unlock disabled in config"
+                else:
+                    resp = await asyncio.wait_for(table[name](payload), CALL_TIMEOUT)
+                    accepted, status, message = command_outcome(resp)
+                    res["ok"] = accepted
+                    if status:
+                        res["status"] = status
+                    if not accepted:
+                        res["error"] = message or f"refused by vehicle ({status})"
+                    self._wake.set()  # re-read state right after a command
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                res["error"] = f"{type(exc).__name__}: {exc}"
+            log.info("Befehl %s: %s", name, res)
+            self.emit("cmd_result", json.dumps(res))
+
+    # -- main --
+    async def run(self) -> None:
+        self.loop = asyncio.get_running_loop()
+        self.pub.start(self.handle_message_threadsafe)
+        self.emit("mode", self.mode, retain=True)
+        self.emit("info/lib_version", lib_version(), retain=True)
+        snap_task = asyncio.create_task(self._snapshot_loop(), name="snapshot")
+        backoff = 15
+        try:
+            while not self._stop.is_set():
+                ps = self.cfg["polestar"]
+                if not ps.get("email") or not ps.get("password"):
+                    self.state("unconfigured")
+                    await self._sleep(30)
+                    self.cfg = load_config(self.config_path)
+                    continue
+                try:
+                    self.state("connecting")
+                    async with self.opener(self.cfg, self.config_path) as vehicle:
+                        self.vehicle = vehicle
+                        backoff = 15
+                        self.emit("info/vin", vehicle.vin, retain=True)
+                        self.emit("info/model", getattr(vehicle, "model_name", "") or "", retain=True)
+                        self.emit("info/model_year", getattr(vehicle, "model_year", "") or "", retain=True)
+                        self.state("online")
+                        tasks = [asyncio.create_task(self._poll_loop(), name="poll"),
+                                 asyncio.create_task(self._cmd_loop(), name="cmd")]
+                        self._apply_streams()
+                        try:
+                            done, _ = await asyncio.wait(tasks + [asyncio.create_task(self._stop.wait())],
+                                                         return_when=asyncio.FIRST_COMPLETED)
+                            for t in done:
+                                if t.get_name() in ("poll", "cmd"):
+                                    t.result()
+                        finally:
+                            for t in tasks:
+                                t.cancel()
+                            for t in list(self._streams.values()):
+                                t.cancel()
+                            self._streams.clear()
+                            self.vehicle = None
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    kind = type(exc).__name__
+                    log.error("Sitzung beendet: %s: %s", kind, exc)
+                    if kind in ("AuthError", "MfaRequiredError", "TokenExpiredError"):
+                        self.state("auth_error")
+                        backoff = max(backoff, 900)
+                    elif kind == "NoVehicle":
+                        self.state("no_vehicle")
+                        backoff = max(backoff, 300)
+                    else:
+                        self.state("error")
+                    self.emit("error", f"{kind}: {exc}", retain=True)
+                    await self._sleep(backoff)
+                    backoff = min(backoff * 2, 1800)
+                    self.cfg = load_config(self.config_path)
+        finally:
+            snap_task.cancel()
+            self.write_snapshot()
+            self.pub.stop()
+
+    async def _sleep(self, seconds: float) -> None:
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self._stop.wait(), seconds)
+
+    def request_stop(self) -> None:
+        self._stop.set()
+
+
+def lib_version() -> str:
+    try:
+        from importlib.metadata import version
+        return version("unofficial-polestar-api")
+    except Exception:  # noqa: BLE001 - demo mode / lib missing
+        return ""
+
+
+def _num(payload: str, default, lo, hi) -> float:
+    try:
+        val = float(payload.replace(",", "."))
+    except ValueError:
+        if default is None:
+            raise ValueError(f"numeric payload required, got {payload!r}")
+        val = default
+    if not lo <= val <= hi:
+        raise ValueError(f"{val} outside {lo}..{hi}")
+    return val
+
+
+# -------------------------------------------------------------------- demo ---
+
+class ChargingStatus(enum.IntEnum):
+    UNSPECIFIED = 0
+    CHARGING = 1
+    IDLE = 2
+
+
+@dataclasses.dataclass(frozen=True)
+class _DemoBattery:
+    charge_level: int
+    range_km: int
+    charging_status: ChargingStatus
+    plugged: bool
+
+
+class DemoVehicle:
+    vin = "DEMO0000000000000"
+    model_name = "Polestar 4 (Demo)"
+    model_year = 2026
+
+    def __init__(self):
+        self.soc = 62
+
+    async def get_battery(self):
+        return _DemoBattery(self.soc, int(self.soc * 4.5), ChargingStatus.IDLE, False)
+
+    async def get_availability(self):
+        return {"online": True, "reason": "none"}
+
+    async def get_location(self):
+        return {"latitude": 50.5, "longitude": 10.4}
+
+    async def stream_battery(self):
+        while True:
+            await asyncio.sleep(2)
+            self.soc = min(100, self.soc + 1)
+            yield _DemoBattery(self.soc, int(self.soc * 4.5), ChargingStatus.CHARGING, True)
+
+    async def stream_exterior(self):
+        await asyncio.sleep(3600)
+        yield  # pragma: no cover
+
+    async def stream_location(self):
+        await asyncio.sleep(3600)
+        yield  # pragma: no cover
+
+    def __getattr__(self, name):
+        if name.startswith("get_") or name.startswith("is_"):
+            async def _none():
+                return None
+            return _none
+        if name in ("lock", "unlock", "start_climate", "stop_climate", "set_target_soc", "set_amp_limit", "honk_flash"):
+            async def _ok(*a, **k):
+                return {"ok": True, "args": a, "kw": k}
+            return _ok
+        raise AttributeError(name)
+
+
+@contextlib.asynccontextmanager
+async def open_demo(cfg, config_path):
+    yield DemoVehicle()
+
+
+# --------------------------------------------------------------------- cli ---
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("action", nargs="?", default="run", choices=["run", "encrypt", "decrypt"])
+    ap.add_argument("--config", default=os.environ.get("POLESTARMQTT_CONFIG", str(DEFAULT_CONFIG_PATH)))
+    ap.add_argument("--demo", action="store_true", help="fake vehicle, no Polestar login")
+    ap.add_argument("--print", dest="print_only", action="store_true", help="print topics instead of MQTT")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    args = ap.parse_args()
+    config_path = Path(args.config)
+
+    if args.action in ("encrypt", "decrypt"):
+        text = sys.stdin.read().rstrip("\n")
+        sys.stdout.write((encrypt if args.action == "encrypt" else decrypt)(config_path, text) + "\n")
+        return 0
+
+    # Level comes from the LoxBerry plugin log level via the watchdog (LOG_LEVEL).
+    level = logging.DEBUG if args.verbose else getattr(
+        logging, os.environ.get("LOG_LEVEL", "INFO").upper(), logging.INFO)
+    logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
+    cfg = load_config(config_path)
+    pub = PrintPublisher(cfg) if args.print_only else MqttPublisher(cfg, config_path)
+    bridge = Bridge(cfg, config_path, pub, open_demo if args.demo else open_real)
+
+    async def runner():
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            # Not available on Windows (manual tests on a dev machine).
+            with contextlib.suppress(NotImplementedError):
+                loop.add_signal_handler(sig, bridge.request_stop)
+        await bridge.run()
+
+    asyncio.run(runner())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

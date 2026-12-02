@@ -1,0 +1,142 @@
+<div class="lb-content">
+
+<div id="br-service"></div>
+
+<!-- SecurePIN gate: the settings hold the Polestar ID. ajax.cgi checks the PIN
+     again on the server, so this is a convenience, not the protection. -->
+<div id="securepin_block" style="display:none">
+	<div class="ps-pin">
+		<p><TMPL_VAR POLESTAR.PIN_ENTER></p>
+		<div class="ps-pin-row">
+			<input class="lb-input" name="securepin" id="securepin" type="password" placeholder="SecurePIN" autocomplete="off" onkeypress="return pinKeyPress(event);">
+			<button type="button" class="lb-btn lb-btn-primary" id="check_securepin" data-role="none"><TMPL_VAR POLESTAR.PIN_OK></button>
+		</div>
+		<div id="check_hint" style="padding:5px;">&nbsp;</div>
+	</div>
+	<div class="ps-warning" style="max-width:420px; margin:16px auto 0;">
+		<p class="ps-warning-title"><TMPL_VAR POLESTAR.PIN_WHY_TITLE></p>
+		<p><TMPL_VAR POLESTAR.PIN_WHY_BODY></p>
+	</div>
+</div>
+
+<div id="main_content" style="display:none">
+
+<div class="ps-warning">
+	<p class="ps-warning-title"><TMPL_VAR POLESTAR.WARN_TITLE></p>
+	<p><TMPL_VAR POLESTAR.WARN_BODY></p>
+	<p><TMPL_VAR POLESTAR.WARN_LIABILITY></p>
+</div>
+
+<form id="settings-form" onsubmit="return false;">
+
+<details class="lb-collapsible" open>
+	<summary style="font-size:1.15em; font-weight:700;"><TMPL_VAR POLESTAR.SET_SECTION_ACCOUNT></summary>
+	<div class="lb-collapsible-content">
+		<p class="ps-hint"><TMPL_VAR POLESTAR.SET_ACCOUNT_HINT></p>
+
+		<div class="lb-form-row">
+			<label class="lb-form-label" for="set-email"><TMPL_VAR POLESTAR.SET_EMAIL></label>
+			<div class="lb-form-field"><input class="lb-input" type="text" id="set-email" autocomplete="off"></div>
+		</div>
+
+		<div class="lb-form-row">
+			<label class="lb-form-label" for="set-password"><TMPL_VAR POLESTAR.SET_PASSWORD></label>
+			<div class="lb-form-field" style="display:flex; gap:6px; align-items:center;">
+				<input class="lb-input" type="password" id="set-password" autocomplete="new-password" style="flex:1 1 auto;">
+				<button type="button" class="lb-btn lb-btn-icon" id="set-password-toggle" onclick="setTogglePassword(); return false;" title="<TMPL_VAR POLESTAR.SET_PASSWORD_SHOW>"><i class="pi pi-eye"></i></button>
+			</div>
+			<div class="lb-form-help" id="set-password-help"><TMPL_VAR POLESTAR.SET_PASSWORD_HELP></div>
+		</div>
+
+		<div class="lb-form-row">
+			<label class="lb-form-label" for="set-vin"><TMPL_VAR POLESTAR.SET_VIN></label>
+			<div class="lb-form-field"><input class="lb-input" type="text" id="set-vin" autocomplete="off" maxlength="17"></div>
+			<div class="lb-form-help"><TMPL_VAR POLESTAR.SET_VIN_HELP></div>
+		</div>
+	</div>
+</details>
+
+<details class="lb-collapsible" open>
+	<summary style="font-size:1.15em; font-weight:700;"><TMPL_VAR POLESTAR.SET_SECTION_POLLING></summary>
+	<div class="lb-collapsible-content">
+		<p class="ps-hint"><TMPL_VAR POLESTAR.SET_POLLING_HINT></p>
+
+		<div class="lb-form-row">
+			<label class="lb-form-label" for="set-defaultmode"><TMPL_VAR POLESTAR.SET_DEFAULT_MODE></label>
+			<div class="lb-form-field">
+				<select class="lb-input" id="set-defaultmode">
+					<option value="away"><TMPL_VAR POLESTAR.MODE_AWAY></option>
+					<option value="home"><TMPL_VAR POLESTAR.MODE_HOME></option>
+					<option value="charging"><TMPL_VAR POLESTAR.MODE_CHARGING></option>
+				</select>
+			</div>
+			<div class="lb-form-help"><TMPL_VAR POLESTAR.SET_DEFAULT_MODE_HELP></div>
+		</div>
+
+		<div class="lb-form-row">
+			<label class="lb-form-label" for="set-away"><TMPL_VAR POLESTAR.SET_POLL_AWAY></label>
+			<div class="lb-form-field"><input class="lb-input" type="number" min="30" max="86400" id="set-away"></div>
+			<div class="lb-form-help"><TMPL_VAR POLESTAR.SET_POLL_AWAY_HELP></div>
+		</div>
+		<div class="lb-form-row">
+			<label class="lb-form-label" for="set-home"><TMPL_VAR POLESTAR.SET_POLL_HOME></label>
+			<div class="lb-form-field"><input class="lb-input" type="number" min="30" max="86400" id="set-home"></div>
+			<div class="lb-form-help"><TMPL_VAR POLESTAR.SET_POLL_HOME_HELP></div>
+		</div>
+		<div class="lb-form-row">
+			<label class="lb-form-label" for="set-charging"><TMPL_VAR POLESTAR.SET_POLL_CHARGING></label>
+			<div class="lb-form-field"><input class="lb-input" type="number" min="30" max="86400" id="set-charging"></div>
+			<div class="lb-form-help"><TMPL_VAR POLESTAR.SET_POLL_CHARGING_HELP></div>
+		</div>
+		<div class="lb-form-row">
+			<label class="lb-form-label" for="set-full"><TMPL_VAR POLESTAR.SET_POLL_FULL></label>
+			<div class="lb-form-field"><input class="lb-input" type="number" min="30" max="86400" id="set-full"></div>
+			<div class="lb-form-help"><TMPL_VAR POLESTAR.SET_POLL_FULL_HELP></div>
+		</div>
+	</div>
+</details>
+
+<details class="lb-collapsible" open>
+	<summary style="font-size:1.15em; font-weight:700;"><TMPL_VAR POLESTAR.SET_SECTION_COMMANDS></summary>
+	<div class="lb-collapsible-content">
+		<p class="ps-hint"><TMPL_VAR POLESTAR.SET_COMMANDS_HINT></p>
+
+		<div class="lb-form-row">
+			<label class="lb-checkbox"><input type="checkbox" id="set-allowcommands" onchange="setCmdChanged();"> <span><TMPL_VAR POLESTAR.SET_ALLOW_COMMANDS></span></label>
+			<div class="lb-form-help"><TMPL_VAR POLESTAR.SET_ALLOW_COMMANDS_HELP></div>
+		</div>
+		<div class="lb-form-row">
+			<label class="lb-checkbox"><input type="checkbox" id="set-allowunlock"> <span><TMPL_VAR POLESTAR.SET_ALLOW_UNLOCK></span></label>
+			<div class="lb-form-help"><TMPL_VAR POLESTAR.SET_ALLOW_UNLOCK_HELP></div>
+		</div>
+	</div>
+</details>
+
+<details class="lb-collapsible">
+	<summary style="font-size:1.15em; font-weight:700;"><TMPL_VAR POLESTAR.SET_SECTION_MQTT></summary>
+	<div class="lb-collapsible-content">
+		<p class="ps-hint"><TMPL_VAR POLESTAR.SET_MQTT_HINT></p>
+
+		<div class="lb-form-row">
+			<label class="lb-form-label" for="set-prefix"><TMPL_VAR POLESTAR.SET_PREFIX></label>
+			<div class="lb-form-field"><input class="lb-input" type="text" id="set-prefix" placeholder="polestar/"></div>
+			<div class="lb-form-help"><TMPL_VAR POLESTAR.SET_PREFIX_HELP></div>
+		</div>
+
+		<div class="lb-form-row">
+			<label class="lb-form-label"><TMPL_VAR POLESTAR.SET_LOGLEVEL></label>
+			<div class="lb-form-field"><span id="set-loglevel" class="ps-mono">…</span></div>
+			<div class="lb-form-help"><TMPL_VAR POLESTAR.SET_LOGLEVEL_HELP></div>
+		</div>
+	</div>
+</details>
+
+<div class="lb-actions" style="margin-top:1.2em;">
+	<button type="button" class="lb-btn lb-btn-primary" onclick="setSave(); return false;"><TMPL_VAR COMMON.SAVE></button>
+</div>
+<div id="set-savinghint" style="display:none"></div>
+
+</form>
+</div>
+
+</div>

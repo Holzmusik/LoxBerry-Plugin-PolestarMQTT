@@ -1,0 +1,593 @@
+<script>
+
+// Shared JavaScript for all tabs. Appended to every template, so it may use
+// TMPL_VAR tags for localized strings. Data comes from ajax.cgi (relative URL).
+// Structure after javascript.js of the LoxBerry MG iSMART plugin (Apache-2.0).
+
+// Styles that are not part of the LoxBerry Design System. Neutral colours only:
+// no manufacturer branding.
+(function() {
+	var css =
+		".gwsvc{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:10px;text-shadow:none;padding:6px 0;}" +
+		".gwsvc-info{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;}" +
+		".gwsvc-btns{display:flex;flex-wrap:wrap;gap:4px;justify-content:center;align-items:center;}" +
+		".gwsvc-label{color:var(--lb-text);}" +
+		".gwsvc-box{padding:7px 12px;box-sizing:border-box;border-radius:5px;background:#dfdfdf;border:1px solid #7E7E7E;min-width:130px;max-width:100%;text-align:center;color:#333;}" +
+		".gwsvc-small{font-size:80%;}" +
+		".gwsvc-btn{display:inline-flex;align-items:center;gap:8px;background:#f6f6f6;border:1px solid #ddd;border-radius:5px;padding:6px 12px;color:#333;font-size:12.5px;font-weight:bold;line-height:1;text-decoration:none;cursor:pointer;}" +
+		".gwsvc-btn:hover{background:#ededed;}" +
+		".gwsvc-ico{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:rgba(0,0,0,.3);color:#fff;font-size:12px;}" +
+		".lb-form-label{white-space:nowrap;}" +
+		".ps-mono{font-family:var(--lb-font-mono);}" +
+		".ps-hint{color:var(--lb-text-muted);font-size:.9rem;line-height:1.6;margin:0 0 16px;}" +
+		// Security notice: loud on purpose, it is about location and remote control.
+		".ps-warning{background:#fdecea;border:1px solid #d0021b;border-left:6px solid #d0021b;border-radius:5px;padding:12px 16px;margin:0 0 20px;color:#5c1210;text-shadow:none;font-size:.9rem;line-height:1.55;}" +
+		".ps-warning p{margin:0 0 8px;}.ps-warning p:last-child{margin-bottom:0;}" +
+		".ps-warning-title{font-weight:700;color:#d0021b;text-transform:uppercase;letter-spacing:.02em;}" +
+		".ps-pin{max-width:420px;margin:0 auto;padding:16px;border:1px solid var(--lb-border,#ccc);border-radius:5px;text-align:center;}" +
+		".ps-pin-row{display:flex;gap:8px;align-items:center;margin:10px 0;}.ps-pin-row .lb-input{flex:1;min-width:0;}" +
+		// Dashboard
+		".ps-hero{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:28px;padding:22px 16px;margin:0 0 20px;border-radius:14px;" +
+			"background:linear-gradient(135deg,#1d2127 0%,#2b323b 100%);color:#f2f4f6;text-shadow:none;}" +
+		".ps-ring{position:relative;width:150px;height:150px;flex:0 0 auto;}" +
+		".ps-ring svg{width:100%;height:100%;transform:rotate(-90deg);}" +
+		".ps-ring circle{fill:none;stroke-width:9;}" +
+		".ps-ring-bg{stroke:rgba(255,255,255,.14);}" +
+		".ps-ring-fg{stroke:#9ad04c;stroke-linecap:round;stroke-dasharray:326.7;stroke-dashoffset:326.7;transition:stroke-dashoffset .8s ease,stroke .4s;}" +
+		".ps-ring-text{position:absolute;inset:0;display:flex;align-items:baseline;justify-content:center;padding-top:44px;font-size:2.7rem;font-weight:300;letter-spacing:-.02em;}" +
+		".ps-ring-text small{font-size:1.1rem;margin-left:2px;opacity:.7;}" +
+		".ps-hero-info{display:flex;flex-direction:column;gap:10px;min-width:200px;}" +
+		".ps-chip-row{display:flex;flex-wrap:wrap;gap:6px;}" +
+		".ps-chip{display:inline-block;padding:3px 11px;border-radius:999px;background:rgba(255,255,255,.12);font-size:.8rem;letter-spacing:.03em;text-transform:uppercase;}" +
+		".ps-chip.ok{background:#3d6b1d;}.ps-chip.err{background:#a3182b;}.ps-chip.warn{background:#8a5a0a;}" +
+		".ps-range{font-size:2rem;font-weight:300;}.ps-range small{font-size:1rem;opacity:.7;}" +
+		".ps-age{font-size:.8rem;opacity:.65;}" +
+		".ps-modes{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;}" +
+		".ps-modes .lb-btn.active{background:#2b323b;border-color:#2b323b;color:#fff;}" +
+		".ps-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;margin:0 0 20px;}" +
+		".ps-card{border:1px solid var(--lb-border,#ddd);border-radius:10px;padding:12px 14px;background:var(--lb-bg-card,transparent);}" +
+		".ps-card h3{margin:0 0 8px;font-size:.8rem;text-transform:uppercase;letter-spacing:.06em;color:var(--lb-text-muted);}" +
+		".ps-row{display:flex;justify-content:space-between;gap:12px;padding:3px 0;border-bottom:1px dashed rgba(128,128,128,.2);font-size:.9rem;}" +
+		".ps-row:last-child{border-bottom:0;}.ps-k{color:var(--lb-text-muted);}.ps-v{font-family:var(--lb-font-mono);text-align:right;word-break:break-all;}" +
+		".ps-empty{text-align:center;color:var(--lb-text-muted);padding:20px;}";
+	var style = document.createElement("style");
+	style.textContent = css;
+	document.head.appendChild(style);
+})();
+
+var brInterval = null;
+
+$(function() {
+	if (document.getElementById("br-service")) {
+		brServiceRender();
+		brServiceStatus();
+		brInterval = window.setInterval(brServiceStatus, 5000);
+	}
+
+	// Vehicle tab: reads the snapshot, so a short interval is cheap.
+	if (document.getElementById("ps-cards")) {
+		vehicleRefresh();
+		window.setInterval(vehicleRefresh, 10000);
+	}
+
+	// Settings tab: nothing is loaded before the SecurePIN has been accepted.
+	if (document.getElementById("securepin_block")) {
+		$("#check_securepin").click(pinCheck);
+		// Same session key as the core's own pages: one entry unlocks all.
+		$("#securepin").val(sessionStorage.getItem("securePIN") || "");
+		if ($("#securepin").val()) { pinCheck(); }
+		else { $("#securepin_block").fadeIn(); }
+	}
+
+	if (document.getElementById("upg-btn")) {
+		upgVersions(false);
+	}
+});
+
+// ================================================================== HELPERS
+
+function gwEsc(value) {
+	return $("<div>").text(value == null ? "" : value).html();
+}
+
+// Coloured status line under a button: green = ok, red = error, blue = neutral.
+function gwStatusLine(sel, text, kind) {
+	var color = kind === "ok" ? "#4a9e2f" : (kind === "error" ? "#c0392b" : "#2274c6");
+	$(sel).text(text).css({ display: "block", "text-align": "center", "margin-top": "0.5em", color: color });
+}
+
+// =========================================================== SERVICE BLOCK
+
+var brSvc = {
+	LABEL:   "<TMPL_VAR COMMON.SERVICE_LABEL>",
+	START:   "<TMPL_VAR COMMON.SERVICE_START>",
+	RESTART: "<TMPL_VAR COMMON.SERVICE_RESTART>",
+	STOP:    "<TMPL_VAR COMMON.SERVICE_STOP>",
+	STOPPED: "<TMPL_VAR COMMON.SERVICE_STOPPED>",
+	UNKNOWN: "<TMPL_VAR COMMON.SERVICE_UNKNOWN>",
+	WORKING: "<TMPL_VAR COMMON.SERVICE_WORKING>",
+	FAILED:  "<TMPL_VAR COMMON.SERVICE_FAILED>",
+	NOTINST: "<TMPL_VAR COMMON.SERVICE_NOTINSTALLED>"
+};
+
+function brServiceRender() {
+	document.getElementById("br-service").innerHTML =
+		'<div class="gwsvc">' +
+			'<div class="gwsvc-info">' +
+				'<div class="gwsvc-label">' + gwEsc(brSvc.LABEL) + '</div>' +
+				'<div id="br-svc-icon"></div>' +
+				'<div class="gwsvc-box" id="br-svc-box">' + gwEsc(brSvc.UNKNOWN) + '</div>' +
+			'</div>' +
+			'<div class="gwsvc-btns">' +
+				'<a href="#" class="gwsvc-btn" onclick="brServiceRun(\'br-start\', true); return false;"><span class="gwsvc-ico"><i class="pi pi-play"></i></span>' + gwEsc(brSvc.START) + '</a>' +
+				'<a href="#" class="gwsvc-btn" onclick="brServiceRun(\'br-restart\', true); return false;"><span class="gwsvc-ico"><i class="pi pi-refresh"></i></span>' + gwEsc(brSvc.RESTART) + '</a>' +
+				'<a href="#" class="gwsvc-btn" onclick="brServiceRun(\'br-stop\', false); return false;"><span class="gwsvc-ico"><i class="pi pi-times"></i></span>' + gwEsc(brSvc.STOP) + '</a>' +
+			'</div>' +
+		'</div><hr><br>';
+	brServiceIcon("unknown");
+}
+
+function brServiceIcon(kind) {
+	var m = kind === "ok"    ? { i: "pi-check", bg: "#6dac20" }
+	      : kind === "error" ? { i: "pi-times", bg: "#d0021b" }
+	      : kind === "warn"  ? { i: "pi-exclamation-triangle", bg: "#f5a623" }
+	      :                    { i: "pi-question", bg: "#9e9e9e" };
+	$("#br-svc-icon").html('<button type="button" tabindex="-1" class="lb-btn lb-btn-icon"' +
+		' style="pointer-events:none; display:inline-flex; align-items:center; justify-content:center;' +
+		' width:30px; height:30px; padding:0; margin:0; font-size:16px; line-height:1; box-sizing:border-box;' +
+		' background:' + m.bg + '; border-color:' + m.bg + '; color:#fff">' +
+		'<i class="pi ' + m.i + '"></i></button>');
+}
+
+function brServiceBox(style, html) { $("#br-svc-box").attr("style", style).html(html); }
+
+function brServiceFailed() {
+	brServiceBox("background:#dfdfdf; color:#f5a623", gwEsc(brSvc.FAILED));
+	brServiceIcon("warn");
+}
+
+function brServiceShow(data) {
+	if (data && data.ok && data.running && data.pid) {
+		brServiceBox("background:#6dac20; color:black", '<span class="gwsvc-small">PID: ' + gwEsc(data.pid) + '</span>');
+		brServiceIcon("ok");
+	} else if (data && data.ok && !data.installed) {
+		brServiceBox("background:#dfdfdf; color:#333", gwEsc(brSvc.NOTINST));
+		brServiceIcon("warn");
+	} else if (data && data.ok) {
+		brServiceBox("background:#d0021b; color:white", gwEsc(brSvc.STOPPED));
+		brServiceIcon("error");
+	} else {
+		brServiceFailed();
+	}
+}
+
+function brServiceStatus() {
+	$.ajax({ url: "ajax.cgi", type: "GET", dataType: "json", data: { action: "br-status" } })
+		.done(brServiceShow)
+		.fail(brServiceFailed);
+}
+
+var brBusy = false;
+
+// Start and restart wait a few seconds in the watchdog to see whether the
+// bridge stays alive; the badge stays grey meanwhile.
+function brServiceRun(action, pollForStart) {
+	if (brBusy) { return; }
+	brSetBusy(true);
+	clearInterval(brInterval);
+	brServiceBox("background:#9e9e9e; color:white", gwEsc(brSvc.WORKING));
+	brServiceIcon("unknown");
+	$.ajax({ url: "ajax.cgi", type: "POST", dataType: "json", data: { action: action } })
+		.done(function(data) {
+			if (pollForStart && data && data.ok && !data.running) { brPollRunning(0); return; }
+			brServiceShow(data);
+			brFinishAction();
+		})
+		.fail(function() { brServiceFailed(); brFinishAction(); });
+}
+
+function brPollRunning(attempt) {
+	if (attempt > 5) { brServiceStatus(); brFinishAction(); return; }
+	window.setTimeout(function() {
+		$.ajax({ url: "ajax.cgi", type: "GET", dataType: "json", data: { action: "br-status" } })
+			.done(function(data) {
+				if (data && data.ok && data.running) { brServiceShow(data); brFinishAction(); }
+				else { brPollRunning(attempt + 1); }
+			})
+			.fail(function() { brPollRunning(attempt + 1); });
+	}, 2500);
+}
+
+function brFinishAction() {
+	brSetBusy(false);
+	brInterval = window.setInterval(brServiceStatus, 5000);
+	if (document.getElementById("ps-cards")) { vehicleRefresh(); }
+}
+
+function brSetBusy(on) {
+	brBusy = !!on;
+	$(".gwsvc-btn").css({ "pointer-events": on ? "none" : "", opacity: on ? "0.5" : "" });
+}
+
+// ============================================================ VEHICLE TAB
+
+var vText = {
+	NOTHING:   "<TMPL_VAR POLESTAR.VEH_NOTHING>",
+	AGE_NOW:   "<TMPL_VAR POLESTAR.VEH_AGE_NOW>",
+	AGE:       "<TMPL_VAR POLESTAR.VEH_AGE>",
+	ST_ONLINE: "<TMPL_VAR POLESTAR.STATE_ONLINE>",
+	ST_CONN:   "<TMPL_VAR POLESTAR.STATE_CONNECTING>",
+	ST_AUTH:   "<TMPL_VAR POLESTAR.STATE_AUTH_ERROR>",
+	ST_NOVEH:  "<TMPL_VAR POLESTAR.STATE_NO_VEHICLE>",
+	ST_ERR:    "<TMPL_VAR POLESTAR.STATE_ERROR>",
+	ST_UNCONF: "<TMPL_VAR POLESTAR.STATE_UNCONFIGURED>",
+	MODE:      "<TMPL_VAR POLESTAR.MODE_LABEL>",
+	MODE_AWAY: "<TMPL_VAR POLESTAR.MODE_AWAY>",
+	MODE_HOME: "<TMPL_VAR POLESTAR.MODE_HOME>",
+	MODE_CHG:  "<TMPL_VAR POLESTAR.MODE_CHARGING>",
+	MODE_SET:  "<TMPL_VAR POLESTAR.MODE_SET_OK>",
+	MODE_FAIL: "<TMPL_VAR POLESTAR.MODE_SET_FAILED>",
+	PIN_ASK:   "<TMPL_VAR POLESTAR.PIN_ENTER_SHORT>"
+};
+
+var vSkip = { state: 1, mode: 1 };
+
+function vHuman(key) {
+	return key.replace(/_/g, " ").replace(/\b\w/g, function(c) { return c.toUpperCase(); });
+}
+
+// First matching key of the list of patterns, skipping target/limit values.
+function vFind(values, patterns) {
+	var keys = Object.keys(values);
+	for (var p = 0; p < patterns.length; p++) {
+		for (var i = 0; i < keys.length; i++) {
+			if (patterns[p].test(keys[i]) && !/(target|limit|timer|amp)/i.test(keys[i])) { return keys[i]; }
+		}
+	}
+	return null;
+}
+
+function vNum(v) {
+	var n = parseFloat(v);
+	return isNaN(n) ? null : n;
+}
+
+function vSetRing(percent) {
+	var circ = 326.7;
+	var p = Math.max(0, Math.min(100, percent));
+	var fg = document.getElementById("ps-ring-fg");
+	fg.style.strokeDashoffset = circ * (1 - p / 100);
+	fg.style.stroke = p <= 15 ? "#e0584a" : (p <= 30 ? "#e8a33d" : "#9ad04c");
+}
+
+function vChip(sel, text, kind) {
+	$(sel).text(text).removeClass("ok err warn").addClass(kind || "");
+}
+
+function vehicleRefresh() {
+	$.ajax({ url: "ajax.cgi", type: "GET", dataType: "json", data: { action: "vehicle" } })
+		.done(function(data) {
+			if (!data || !data.ok || !data.available) {
+				$("#ps-cards").html('<div class="ps-empty" style="grid-column:1/-1">' + gwEsc(vText.NOTHING) + '</div>');
+				vChip("#ps-chip-state", vText.ST_UNCONF, "warn");
+				return;
+			}
+			var v = data.values || {};
+
+			// State and mode chips.
+			var stateMap = { online: [vText.ST_ONLINE, "ok"], connecting: [vText.ST_CONN, "warn"],
+				auth_error: [vText.ST_AUTH, "err"], no_vehicle: [vText.ST_NOVEH, "warn"],
+				error: [vText.ST_ERR, "err"], unconfigured: [vText.ST_UNCONF, "warn"] };
+			var st = stateMap[v.state] || [v.state || "?", "warn"];
+			vChip("#ps-chip-state", st[0], st[1]);
+
+			var modeNames = { away: vText.MODE_AWAY, home: vText.MODE_HOME, charging: vText.MODE_CHG };
+			vChip("#ps-chip-mode", vText.MODE + ": " + (modeNames[v.mode] || v.mode || "?"));
+			$("#ps-modes .lb-btn").removeClass("active");
+			$('#ps-modes .lb-btn[data-mode="' + v.mode + '"]').addClass("active");
+
+			// Hero: state of charge, range, charging state. The library's field
+			// names are matched loosely, the cards below always show everything.
+			var socKey = vFind(v, [/charge_level$/i, /(^|\/)soc$/i, /state_of_charge/i, /battery.*(percent|level)/i]);
+			var soc = socKey ? vNum(v[socKey]) : null;
+			if (soc !== null) { $("#ps-soc").text(Math.round(soc)); vSetRing(soc); }
+			else { $("#ps-soc").text("–"); vSetRing(0); }
+
+			var rngKey = vFind(v, [/range.*km/i, /distance_to_empty/i, /(^|\/)range/i, /range/i]);
+			var rng = rngKey ? vNum(v[rngKey]) : null;
+			$("#ps-range").text(rng !== null ? Math.round(rng) : "–");
+			$("#ps-range-unit").text(rng !== null ? "km" : "");
+
+			var chKey = vFind(v, [/charging_status_name$/i, /charging_state_name$/i, /charging_status$/i, /charging_state$/i]);
+			if (chKey && v[chKey] !== "" && v[chKey] !== "0") {
+				$("#ps-chip-charge").text(String(v[chKey]).replace(/_/g, " ")).show();
+			} else { $("#ps-chip-charge").hide(); }
+
+			var age = data.age;
+			$("#ps-age").text(age == null ? "" : (age < 15 ? vText.AGE_NOW : vText.AGE.replace("%s", vAge(age))));
+
+			vCards(v);
+		})
+		.fail(function() { vChip("#ps-chip-state", vText.ST_ERR, "err"); });
+}
+
+function vAge(s) {
+	if (s < 90) { return Math.round(s) + " s"; }
+	if (s < 5400) { return Math.round(s / 60) + " min"; }
+	return Math.round(s / 3600) + " h";
+}
+
+// One card per first path segment; all values, nothing hidden.
+function vCards(v) {
+	var groups = {};
+	Object.keys(v).sort().forEach(function(k) {
+		if (vSkip[k]) { return; }
+		var parts = k.split("/");
+		var g = parts.length > 1 ? parts[0] : "misc";
+		var name = parts.length > 1 ? parts.slice(1).join(" / ") : k;
+		(groups[g] = groups[g] || []).push([name, v[k]]);
+	});
+	var html = "";
+	Object.keys(groups).forEach(function(g) {
+		html += '<div class="ps-card"><h3>' + gwEsc(vHuman(g)) + '</h3>';
+		groups[g].forEach(function(r) {
+			html += '<div class="ps-row"><span class="ps-k">' + gwEsc(vHuman(r[0])) + '</span><span class="ps-v">' + gwEsc(r[1]) + '</span></div>';
+		});
+		html += '</div>';
+	});
+	$("#ps-cards").html(html || '<div class="ps-empty" style="grid-column:1/-1">' + gwEsc(vText.NOTHING) + '</div>');
+}
+
+// Manual mode switch (for testing without Loxone); needs the SecurePIN.
+function modeSet(mode) {
+	var pin = sessionStorage.getItem("securePIN") || window.prompt(vText.PIN_ASK) || "";
+	if (!pin) { return; }
+	$.ajax({ url: "ajax.cgi", type: "POST", dataType: "json", data: { action: "set-mode", mode: mode, secpin: pin } })
+		.done(function(data) {
+			if (data && data.ok) {
+				gwStatusLine("#ps-mode-hint", vText.MODE_SET, "ok");
+				window.setTimeout(vehicleRefresh, 1500);
+			} else { gwStatusLine("#ps-mode-hint", vText.MODE_FAIL, "error"); }
+		})
+		.fail(function() { gwStatusLine("#ps-mode-hint", vText.MODE_FAIL, "error"); });
+}
+
+// ================================================================ SECUREPIN
+
+var pinMsg = {
+	WAIT:   "<TMPL_VAR POLESTAR.PIN_CHECKING>",
+	WRONG:  "<TMPL_VAR POLESTAR.PIN_WRONG>",
+	LOCKED: "<TMPL_VAR POLESTAR.PIN_LOCKED>",
+	FAILED: "<TMPL_VAR POLESTAR.PIN_FAILED>"
+};
+
+// The accepted PIN for this page; every request that touches the configuration
+// carries it, because ajax.cgi verifies it again server-side.
+var accPin = null;
+
+function pinKeyPress(event) {
+	event = event || window.event;
+	if (event.keyCode === 13) { $("#check_securepin").click(); return false; }
+	return true;
+}
+
+function pinCheck() {
+	var pin = $("#securepin").val();
+	if (!pin) { return; }
+	$("#check_securepin").prop("disabled", true);
+	$("#check_hint").css("color", "#2274c6").text(pinMsg.WAIT);
+
+	$.ajax({ url: "ajax.cgi", type: "POST", dataType: "json", data: { action: "checksecpin", secpin: pin } })
+		.done(function(data) {
+			if (!data || data.error) {
+				var msg = (data && data.error === 3) ? pinMsg.LOCKED : pinMsg.WRONG;
+				$("#check_hint").css("color", "#c0392b").text(msg);
+				sessionStorage.removeItem("securePIN");
+				$("#securepin_block").fadeIn();
+				return;
+			}
+			accPin = pin;
+			sessionStorage.setItem("securePIN", pin);
+			$("#check_hint").html("&nbsp;");
+			$("#securepin_block").fadeOut(function() { $("#main_content").fadeIn(); });
+			setLoad();
+		})
+		.fail(function() {
+			$("#check_hint").css("color", "#c0392b").text(pinMsg.FAILED);
+			$("#securepin_block").fadeIn();
+		})
+		.always(function() { $("#check_securepin").prop("disabled", false); });
+}
+
+// ============================================================= SETTINGS TAB
+
+var setMsg = {
+	SAVING:        "<TMPL_VAR COMMON.HINT_SAVING>",
+	SAVING_FAILED: "<TMPL_VAR COMMON.HINT_SAVING_FAILED>",
+	SAVED_RESTART: "<TMPL_VAR COMMON.HINT_SAVED_RESTART>",
+	SHOW:          "<TMPL_VAR POLESTAR.SET_PASSWORD_SHOW>",
+	HIDE:          "<TMPL_VAR POLESTAR.SET_PASSWORD_HIDE>",
+	PW_STORED:     "<TMPL_VAR POLESTAR.SET_PASSWORD_STORED>",
+	PW_HELP:       "<TMPL_VAR POLESTAR.SET_PASSWORD_HELP>"
+};
+
+var setErr = {
+	UI_POLL_INVALID:    "<TMPL_VAR POLESTAR.UI_POLL_INVALID>",
+	UI_MODE_INVALID:    "<TMPL_VAR POLESTAR.UI_MODE_INVALID>",
+	UI_PREFIX_INVALID:  "<TMPL_VAR POLESTAR.UI_PREFIX_INVALID>",
+	UI_ENCRYPT_FAILED:  "<TMPL_VAR POLESTAR.UI_ENCRYPT_FAILED>",
+	UI_SAVE_FAILED:     "<TMPL_VAR POLESTAR.UI_SAVE_FAILED>",
+	UI_PIN_REQUIRED:    "<TMPL_VAR POLESTAR.UI_PIN_REQUIRED>",
+	UI_POST_REQUIRED:   "<TMPL_VAR POLESTAR.UI_POST_REQUIRED>",
+	UI_UNKNOWN_ACTION:  "<TMPL_VAR POLESTAR.UI_UNKNOWN_ACTION>",
+	UI_AJAX_FAILED:     "<TMPL_VAR POLESTAR.UI_AJAX_FAILED>"
+};
+
+function setTogglePassword() {
+	var field = document.getElementById("set-password");
+	var icon  = $("#set-password-toggle i");
+	if (field.type === "password") {
+		field.type = "text";
+		icon.removeClass("pi-eye").addClass("pi-eye-slash");
+		$("#set-password-toggle").attr("title", setMsg.HIDE);
+	} else {
+		field.type = "password";
+		icon.removeClass("pi-eye-slash").addClass("pi-eye");
+		$("#set-password-toggle").attr("title", setMsg.SHOW);
+	}
+}
+
+// Unlocking only makes sense with commands enabled.
+function setCmdChanged() {
+	var on = $("#set-allowcommands").prop("checked");
+	$("#set-allowunlock").prop("disabled", !on);
+	if (!on) { $("#set-allowunlock").prop("checked", false); }
+}
+
+function setLoad() {
+	$.ajax({ url: "ajax.cgi", type: "POST", dataType: "json", data: { action: "config-get", secpin: accPin } })
+		.done(function(data) {
+			if (!data || !data.ok || !data.config) { return; }
+			var c = data.config;
+			$("#set-email").val(c.email || "");
+			// The stored password is never sent to the browser.
+			$("#set-password").val("").attr("placeholder", c.password_set ? setMsg.PW_STORED : "");
+			$("#set-vin").val(c.vin || "");
+			$("#set-defaultmode").val(c.default_mode || "away");
+			$("#set-away").val(c.away_s);
+			$("#set-home").val(c.home_s);
+			$("#set-charging").val(c.charging_s);
+			$("#set-full").val(c.full_refresh_s);
+			$("#set-allowcommands").prop("checked", !!c.allow_commands);
+			$("#set-allowunlock").prop("checked", !!c.allow_unlock);
+			setCmdChanged();
+			$("#set-prefix").val(c.topic_prefix || "polestar/");
+			$("#set-loglevel").text(data.log_level || "");
+		});
+}
+
+function setSave() {
+	var payload = {
+		email:          $("#set-email").val(),
+		password:       $("#set-password").val(),
+		vin:            $("#set-vin").val(),
+		default_mode:   $("#set-defaultmode").val(),
+		away_s:         $("#set-away").val(),
+		home_s:         $("#set-home").val(),
+		charging_s:     $("#set-charging").val(),
+		full_refresh_s: $("#set-full").val(),
+		allow_commands: $("#set-allowcommands").prop("checked"),
+		allow_unlock:   $("#set-allowunlock").prop("checked"),
+		topic_prefix:   $("#set-prefix").val()
+	};
+
+	gwStatusLine("#set-savinghint", setMsg.SAVING, "info");
+	$.ajax({
+		url: "ajax.cgi", type: "POST", dataType: "json",
+		data: { action: "config-set", config: JSON.stringify(payload), secpin: accPin }
+	})
+		.done(function(data) {
+			if (data && data.ok) {
+				gwStatusLine("#set-savinghint", setMsg.SAVED_RESTART, "ok");
+				$("#set-password").val("");
+				setLoad();
+				return;
+			}
+			var message = (data && data.error_key && setErr[data.error_key]) || setMsg.SAVING_FAILED;
+			if (data && data.detail) { message += " (" + data.detail + ")"; }
+			gwStatusLine("#set-savinghint", message, "error");
+		})
+		.fail(function() { gwStatusLine("#set-savinghint", setMsg.SAVING_FAILED, "error"); });
+}
+
+// =============================================================== UPDATE TAB
+
+var upgText = {
+	NOVERSION: "<TMPL_VAR POLESTAR.UPG_MSG_NOVERSION>",
+	AVAILABLE: "<TMPL_VAR POLESTAR.UPG_HINT_AVAILABLE>",
+	UPTODATE:  "<TMPL_VAR POLESTAR.UPG_HINT_UPTODATE>",
+	NOVERHINT: "<TMPL_VAR POLESTAR.UPG_HINT_NOVERSION>",
+	NOTINST:   "<TMPL_VAR POLESTAR.UPG_HINT_NOTINSTALLED>",
+	CHECKING:  "<TMPL_VAR POLESTAR.UPG_HINT_CHECKING>",
+	UPGRADING: "<TMPL_VAR POLESTAR.UPG_HINT_UPGRADING>",
+	OK:        "<TMPL_VAR POLESTAR.UPG_HINT_OK>",
+	ERROR:     "<TMPL_VAR POLESTAR.UPG_HINT_ERROR>",
+	INSTALL:   "<TMPL_VAR POLESTAR.UPG_BUTTON_INSTALL>",
+	UPDATE:    "<TMPL_VAR POLESTAR.UPG_BUTTON>"
+};
+
+// "force" bypasses the cached PyPI answer (the "check now" button); the load on
+// tab open uses the cache.
+function upgVersions(force) {
+	$("#upg-current, #upg-available").text("…");
+	if (force) { gwStatusLine("#upg-version-hint", upgText.CHECKING, "info"); }
+	$("#upg-check-btn").prop("disabled", true);
+
+	$.ajax({
+		url: "ajax.cgi", type: force ? "POST" : "GET", dataType: "json",
+		data: { action: force ? "version-refresh" : "version-info" }
+	})
+		.done(function(data) {
+			$("#upg-check-btn").prop("disabled", false);
+			if (!data || !data.ok) { gwStatusLine("#upg-version-hint", upgText.NOVERHINT, "error"); return; }
+
+			$("#upg-current").text(data.current || upgText.NOVERSION);
+			$("#upg-available").text(data.available || upgText.NOVERSION);
+			$("#upg-channel").val(data.channel || "release");
+			$("#upg-btn").text(data.installed ? upgText.UPDATE : upgText.INSTALL);
+
+			if (data.update_available) {
+				$("#upg-btn").prop("disabled", false);
+				gwStatusLine("#upg-version-hint", data.installed ? upgText.AVAILABLE : upgText.NOTINST, "info");
+			} else {
+				$("#upg-btn").prop("disabled", true);
+				var known = data.current && data.available;
+				gwStatusLine("#upg-version-hint", known ? upgText.UPTODATE : upgText.NOVERHINT, known ? "ok" : "error");
+			}
+		})
+		.fail(function() {
+			$("#upg-check-btn").prop("disabled", false);
+			gwStatusLine("#upg-version-hint", upgText.NOVERHINT, "error");
+		});
+}
+
+function upgChannelChange() {
+	$.ajax({ url: "ajax.cgi", type: "POST", dataType: "json",
+		data: { action: "set-channel", channel: $("#upg-channel").val() } })
+		.always(function() { upgVersions(true); });
+}
+
+// pip takes minutes on a Raspberry Pi: the server detaches the run and this
+// polls for the outcome. The bridge is restarted by the update itself.
+function upgradeLib() {
+	if ($("#upg-btn").prop("disabled")) { return; }
+	$("#upg-btn").prop("disabled", true);
+	$("#upg-check-btn").prop("disabled", true);
+	gwStatusLine("#upg-status", upgText.UPGRADING, "info");
+
+	$.ajax({ url: "ajax.cgi", type: "POST", dataType: "json", data: { action: "update-run" } })
+		.done(function(data) { if (data && data.ok) { upgPoll(0); } else { upgFinished(false); } })
+		.fail(function() { upgFinished(false); });
+}
+
+function upgPoll(attempt) {
+	if (attempt > 400) { upgFinished(false); return; }
+	window.setTimeout(function() {
+		$.ajax({ url: "ajax.cgi", type: "GET", dataType: "json", data: { action: "update-status" } })
+			.done(function(data) {
+				if (!data || !data.ok) { upgFinished(false); return; }
+				if (data.running) { upgPoll(attempt + 1); return; }
+				if (data.finished) { upgFinished(!!data.success); return; }
+				if (attempt < 5) { upgPoll(attempt + 1); } else { upgFinished(false); }
+			})
+			.fail(function() { upgPoll(attempt + 1); });
+	}, 3000);
+}
+
+function upgFinished(ok) {
+	gwStatusLine("#upg-status", ok ? upgText.OK : upgText.ERROR, ok ? "ok" : "error");
+	$("#upg-check-btn").prop("disabled", false);
+	upgVersions(false);
+}
+
+</script>
