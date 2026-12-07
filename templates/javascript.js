@@ -59,7 +59,10 @@
 			"background:linear-gradient(135deg,#1d2127 0%,#2b323b 100%);}" +
 		".ps-modes{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;}" +
 		".ps-modes .lb-btn.active{background:#2b323b;border-color:#2b323b;color:#fff;}" +
-		".ps-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;margin:0 0 20px;}" +
+		// Columns filled by vCards (each card into the shortest one): the cards differ a lot in height
+		// (exterior/health are long), a grid would leave big gaps.
+		".ps-cards{display:flex;gap:14px;align-items:flex-start;margin:0 0 20px;}" +
+		".ps-col{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:14px;}" +
 		".ps-card{border:1px solid var(--lb-border,#ddd);border-radius:10px;padding:12px 14px;background:var(--lb-bg-card,transparent);}" +
 		".ps-card h3{margin:0 0 8px;font-size:.8rem;text-transform:uppercase;letter-spacing:.06em;color:var(--lb-text-muted);}" +
 		".ps-row{display:flex;justify-content:space-between;gap:12px;padding:3px 0;border-bottom:1px dashed rgba(128,128,128,.2);font-size:.9rem;}" +
@@ -101,6 +104,9 @@ $(function() {
 	if (document.getElementById("ps-vehicles")) {
 		vehicleRefresh();
 		window.setInterval(vehicleRefresh, 10000);
+		// The number of value columns depends on the width.
+		var resizeTimer = null;
+		$(window).on("resize", function() { window.clearTimeout(resizeTimer); resizeTimer = window.setTimeout(vehicleRefresh, 300); });
 	}
 
 	// Settings tab: nothing is loaded before the SecurePIN has been accepted.
@@ -492,15 +498,31 @@ function vCards(target, v) {
 		var name = parts.length > 1 ? parts.slice(1).join(" / ") : k;
 		(groups[g] = groups[g] || []).push([name, v[k]]);
 	});
-	var html = "";
-	Object.keys(groups).forEach(function(g) {
-		html += '<div class="ps-card"><h3>' + gwEsc(vHuman(g)) + '</h3>';
+	var names = Object.keys(groups);
+	if (!names.length) {
+		target.html('<div class="ps-empty" style="flex:1">' + gwEsc(vText.NOTHING) + '</div>');
+		return;
+	}
+	// Column count from the vehicle block's width (the cards' own box has no
+	// width while "All values" is closed); then each card, in alphabetical
+	// order, goes into the column that is shortest so far. Heights are
+	// estimated from the rows (long labels wrap), so it works while hidden.
+	var width = target.closest(".ps-veh").width() || target.width() || 1100;
+	var n = Math.max(1, Math.floor((width + 14) / 274));   // also with few cards: they keep their width
+	var cols = [], height = [];
+	for (var i = 0; i < n; i++) { cols.push(""); height.push(0); }
+	names.forEach(function(g) {
+		var html = '<div class="ps-card"><h3>' + gwEsc(vHuman(g)) + '</h3>', h = 2.5;
 		groups[g].forEach(function(r) {
-			html += '<div class="ps-row"><span class="ps-k">' + gwEsc(vHuman(r[0])) + '</span><span class="ps-v">' + gwEsc(r[1]) + '</span></div>';
+			var label = vHuman(r[0]);
+			h += label.length > 26 ? 1.7 : 1;
+			html += '<div class="ps-row"><span class="ps-k">' + gwEsc(label) + '</span><span class="ps-v">' + gwEsc(r[1]) + '</span></div>';
 		});
-		html += '</div>';
+		var c = height.indexOf(Math.min.apply(null, height));
+		cols[c] += html + '</div>';
+		height[c] += h + 1;
 	});
-	target.html(html || '<div class="ps-empty" style="grid-column:1/-1">' + gwEsc(vText.NOTHING) + '</div>');
+	target.html(cols.map(function(c) { return '<div class="ps-col">' + c + '</div>'; }).join(""));
 }
 
 // Manual mode switch for one vehicle (for testing without Loxone); needs the
