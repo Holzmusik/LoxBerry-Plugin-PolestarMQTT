@@ -434,7 +434,31 @@ async def open_real(cfg: dict, config_path: Path):
     password = decrypt(config_path, ps["password"])
     store = FileTokenStore(config_path.parent / "token.json")
     async with PolestarApi(ps["email"], password, token_store=store) as api:
-        yield await api.get_vehicles()
+        cars = await api.get_vehicles()
+        # Guest users (e.g. a loan car shared with this Polestar ID) do not get
+        # the car in the account's list, but can still reach it by its VIN.
+        # The library has no public constructor for that; same call as its own.
+        from polestar_api.vehicle import Vehicle
+        yield add_guest_vehicles(cfg["vehicles"], list(cars or []),
+                                 lambda vin: Vehicle(vin=vin, connection=api._connection))
+
+
+def add_guest_vehicles(entries: list[dict], cars: list, make) -> list:
+    """Cars of the account plus one guest car for every configured VIN not among them.
+
+    The account's vehicle list only holds cars the Polestar ID owns; a car it is
+    only a guest of (loan car, shared car) is missing there but answers by VIN.
+    """
+    known = {c.vin for c in cars}
+    result = list(cars)
+    for e in entries:
+        if e["vin"] and e["vin"] not in known:
+            car = make(e["vin"])
+            car.guest = True
+            log.info("%s: VIN nicht in der Fahrzeugliste des Kontos - wird als Gastfahrzeug abgefragt", e["id"])
+            result.append(car)
+            known.add(e["vin"])
+    return result
 
 
 def assign_vehicles(entries: list[dict], cars: list) -> dict[str, object]:
@@ -860,7 +884,8 @@ class Bridge:
 
     async def _session(self, cars: list) -> None:
         if not cars:
-            raise NoVehicle("kein Fahrzeug im Polestar-Konto")
+            raise NoVehicle("kein Fahrzeug im Polestar-Konto (Gastzugang, z. B. Leihwagen: "
+                            "VIN in den Einstellungen eintragen)")
         configured = {e["id"] for e in self.cfg["vehicles"]}
         tasks: list[asyncio.Task] = []
         listing = []
@@ -877,7 +902,8 @@ class Bridge:
                          "festlegen, damit die Zuordnung stabil bleibt", vid, getattr(car, "model_name", ""), car.vin)
             tasks += w.attach(car)
             listing.append({"id": vid, "vin": car.vin, "model": getattr(car, "model_name", "") or "",
-                            "model_year": getattr(car, "model_year", "") or "", "configured": vid in configured})
+                            "model_year": getattr(car, "model_year", "") or "", "configured": vid in configured,
+                            "guest": bool(getattr(car, "guest", False))})
         self.emit("vehicles", json.dumps(listing, ensure_ascii=False), retain=True)
         self.state("online")
         self.clear("error")  # the last session's error is history now
@@ -988,7 +1014,8 @@ DEMO_CARS = (("DEMXA000000000001", "Polestar 4 (Demo)", 2026, 62),
 
 @contextlib.asynccontextmanager
 async def open_demo(cfg, config_path):
-    yield [DemoVehicle(*c) for c in DEMO_CARS]
+    yield add_guest_vehicles(cfg["vehicles"], [DemoVehicle(*c) for c in DEMO_CARS],
+                             lambda vin: DemoVehicle(vin, "Polestar 2 (Demo, Gast)", 2022, 48))
 
 
 # --------------------------------------------------------------------- cli ---

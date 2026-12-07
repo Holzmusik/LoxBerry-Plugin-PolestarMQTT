@@ -34,6 +34,10 @@ Jedes Fahrzeug hat eine eigene Topic-Ebene `polestar/<kennung>/…`, auch wenn e
 3. Fahrzeuge **ohne Eintrag** heißen `car1`, `car2`, … (erste freie Nummer).
 
 Bei mehreren Fahrzeugen VINs eintragen, sonst hängt die Zuordnung an der Reihenfolge von Polestar.
+
+**Gastzugang (z. B. Leihwagen, geteiltes Auto):** Ist die Polestar ID nur Gast des Fahrzeugs, steht es nicht in der
+Fahrzeugliste des Kontos (`state = no_vehicle`). Dann einen Eintrag mit der **VIN** anlegen: Die Bridge fragt eine
+eingetragene VIN, die nicht in der Liste steht, direkt als Gastfahrzeug ab (`vehicles` zeigt dann `"guest": true`).
 Höchstens 5 Fahrzeuge. Einstellungen von Versionen vor 0.4.0 (eine VIN und ein Bild) werden automatisch zum
 Fahrzeug `car1`; die alten Topics direkt unter `polestar/` löscht die Bridge beim Start.
 Wird eine Kennung umbenannt oder entfernt (oder verschwindet ein automatisches `carN` aus dem Konto), löscht die Bridge

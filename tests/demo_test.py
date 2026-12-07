@@ -323,13 +323,39 @@ async def test_unknown_ids_kept_until_vehicles_are_known():
     assert ("car1/state", "") not in pub.sent and "car1" in bridge.seen_ids
 
 
+async def test_guest_vehicle_by_configured_vin():
+    # A loan car: the Polestar ID is only a guest, the account list lacks it.
+    guest_vin = "LPSVSEDEEML000001"
+    bridge, pub = make_bridge(vehicles=[{"id": "leih", "vin": guest_vin}])
+    await _run_briefly(bridge)
+    t = dict(pub.sent)
+    assert t.get("leih/info/vin") == guest_vin, t
+    assert ("leih/state", "online") in pub.sent   # offline again after the stop
+    listing = {v["id"]: v for v in json.loads(t["vehicles"])}
+    assert listing["leih"]["guest"] is True and listing["car1"]["guest"] is False, listing
+
+
+def test_guest_vehicles_only_for_unknown_vins():
+    made = []
+    def make(vin):
+        made.append(vin)
+        return car(vin)
+    cars = [car("DEMXA000000000001")]
+    entries = pb.clean_vehicles([{"id": "a", "vin": "DEMXA000000000001"}, {"id": "b", "vin": "LPSVSEDEEML000001"},
+                                 {"id": "c"}])
+    out = pb.add_guest_vehicles(entries, cars, make)
+    assert made == ["LPSVSEDEEML000001"] and [c.vin for c in out] == ["DEMXA000000000001", "LPSVSEDEEML000001"]
+    assert pb.add_guest_vehicles([], [], make) == []   # nothing configured: still no vehicle
+
+
 TESTS = [test_command_outcome, test_assign_vehicles, test_clean_and_migrate_config,
          test_demo_run_two_vehicles, test_global_mode_and_single_vehicle_cmd,
          test_command_for_offline_vehicle_is_not_queued, test_refused_command_is_not_ok,
          test_unsupported_slow_section_is_suspended, test_error_cleared_when_online,
          test_picture_published_before_the_car_is_known, test_vehicle_image_url,
          test_retained_values_resent_on_connect, test_renamed_vehicle_topics_are_deleted,
-         test_stale_ids_deleted_when_account_is_empty, test_unknown_ids_kept_until_vehicles_are_known]
+         test_stale_ids_deleted_when_account_is_empty, test_unknown_ids_kept_until_vehicles_are_known,
+         test_guest_vehicle_by_configured_vin, test_guest_vehicles_only_for_unknown_vins]
 
 
 def main() -> int:
