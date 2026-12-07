@@ -63,7 +63,10 @@
 		".ps-card{border:1px solid var(--lb-border,#ddd);border-radius:10px;padding:12px 14px;background:var(--lb-bg-card,transparent);}" +
 		".ps-card h3{margin:0 0 8px;font-size:.8rem;text-transform:uppercase;letter-spacing:.06em;color:var(--lb-text-muted);}" +
 		".ps-row{display:flex;justify-content:space-between;gap:12px;padding:3px 0;border-bottom:1px dashed rgba(128,128,128,.2);font-size:.9rem;}" +
-		".ps-row:last-child{border-bottom:0;}.ps-k{color:var(--lb-text-muted);}.ps-v{font-family:var(--lb-font-mono);text-align:right;word-break:break-all;}" +
+		".ps-row:last-child{border-bottom:0;}.ps-k{color:var(--lb-text-muted);flex:1 1 auto;min-width:0;}" +
+		// Values keep their width (enum names like DISCONNECTED must not break mid-word); only a value wider than the
+		// card breaks, the label wraps instead.
+		".ps-v{font-family:var(--lb-font-mono);text-align:right;flex:0 0 auto;max-width:65%;overflow-wrap:anywhere;}" +
 		".ps-empty{text-align:center;color:var(--lb-text-muted);padding:20px;}" +
 		// Account line and one block per vehicle.
 		".ps-account{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 16px;margin:0 0 14px;border-radius:10px;" +
