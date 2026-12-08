@@ -51,7 +51,8 @@ nach dem Neustart deren gespeicherte Topics (`<kennung>/state`, `mode`, `info/..
 | `charging` (2) | keine Streams, nur battery + availability alle `charging_s` (Standard 300 s) |
 
 Ein Moduswechsel löst sofort eine Abfrage aus. Alle `full_refresh_s` werden zusätzlich odometer, health, climate,
-target_soc, amp_limit und weather gelesen. Intervalle unter 30 s werden abgelehnt (12-V-Batterie, Fahrzeug wachhalten).
+target_soc, amp_limit und weather gelesen. Intervalle unter 30 s werden abgelehnt (12-V-Batterie, Fahrzeug wachhalten);
+auch eine von Hand bearbeitete `config.json` setzt die Bridge auf 30 s bis 1 Tag.
 
 ## Topics (Präfix `polestar/`)
 **Konto** (direkt unter `polestar/`): `status` (online/offline, LWT), `state` (unconfigured/connecting/online/auth_error/
@@ -65,11 +66,25 @@ no_vehicle/error), `error`, `info/lib_version`, `vehicles` (JSON-Liste der gefun
   `info/image_rotate` (0, oder 90 = im Uhrzeigersinn drehen für die hochkant Draufsicht; der Bilddienst kann nicht drehen).
 - Befehle (nur wenn in den Einstellungen erlaubt): `cmd/lock`, `cmd/unlock` (zusätzlich eigener Schalter), `cmd/climate_start`
   (Payload °C, 15-28, Standard 21), `cmd/climate_stop`, `cmd/target_soc` (20-100), `cmd/amp_limit` (6-32), `cmd/honk_flash`,
-  `cmd/refresh`. Ergebnis: `<kennung>/cmd_result` (JSON, z. B. `{"cmd":"lock","ok":false,"status":"CAR_OFFLINE","error":"..."}`).
+  `cmd/charge_now`, `cmd/charge_stop` (zusätzlich eigener Schalter, siehe unten), `cmd/refresh`.
+  Ergebnis: `<kennung>/cmd_result` (JSON, z. B. `{"cmd":"lock","ok":false,"status":"CAR_OFFLINE","error":"..."}`).
   `ok` ist nur wahr, wenn das Fahrzeug bzw. die Cloud den Befehl angenommen hat (`SENT`, `DELIVERED`, `SUCCESS`);
   ein abgelehnter Befehl (Auto offline, Zeitüberschreitung, nicht erlaubt) ergibt `ok:false` mit dem Status.
   Befehle an ein Fahrzeug, das gerade nicht online ist, werden sofort abgewiesen (`vehicle not online`) und nicht
   aufgehoben – sonst liefe z. B. ein Entriegeln irgendwann später.
+- Befehle **ohne Retain** senden. Retained Befehle ignoriert die Bridge (mit Warnung im Log), sonst würden sie nach jedem
+  Neustart von Bridge oder Broker erneut ausgeführt. Ein versehentlich retained gesendetes Topic am Broker löschen.
+
+### Laden sofort starten / stoppen (`charge_now`, `charge_stop`)
+- Übersteuert nur einen **aktiven Ladeplan** des Fahrzeugs (Polestar-Dienste `StartOverrideChargeTimer` /
+  `StopOverrideChargeTimer`). Ohne Ladeplan lädt das Auto beim Einstecken ohnehin; ob `charge_stop` dann ein
+  laufendes Laden beendet, ist nicht getestet – zum Begrenzen ohne Ladeplan besser `target_soc` bzw. die Wallbox.
+- Eigener Schalter *Laden sofort starten / stoppen erlauben* (Standard aus, nur zusammen mit den Befehlen).
+- Zwischen zwei Ladebefehlen je Fahrzeug liegen mindestens **5 Minuten** (gezählt ab dem Senden, auch wenn das Auto
+  ablehnt), damit z. B. eine PV-Überschusslogik bei Wolken nicht ständig startet und stoppt. Zu früh:
+  `ok:false`, `error: "too soon after the last charge command, retry in N s"`.
+- Danach liest die Bridge sofort `battery/...` neu und nach 45 s noch einmal, damit `battery/charging_status` den neuen
+  Zustand schnell zeigt.
 - `polestar/cmd/<befehl>` ohne Kennung ist nur erlaubt, solange genau ein Fahrzeug online ist; sonst kommt die Ablehnung
   auf `polestar/cmd_result`.
 
@@ -92,7 +107,7 @@ und ohne Warnung im Log versucht.
 
 ## Sicherheit
 Die Daten enthalten die Fahrzeugposition, die Polestar ID erlaubt Orten und Steuern. Topics nicht ins Internet freigeben,
-Befehle nur aktivieren, wenn Loxone sie wirklich braucht, Entriegeln getrennt freigeben.
+Befehle nur aktivieren, wenn Loxone sie wirklich braucht, Entriegeln und Laden getrennt freigeben.
 Nutzung auf eigene Gefahr.
 
 ## Lizenz und Herkunft

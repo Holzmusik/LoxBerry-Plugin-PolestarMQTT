@@ -8,7 +8,8 @@ the name set on the Settings tab), also when there is only one:
     <prefix><id>/set/mode   away | home | charging   (or 0 | 1 | 2)
     <prefix>set/mode        the same for all vehicles
     <prefix><id>/cmd/<name> lock unlock climate_start climate_stop target_soc
-                            amp_limit honk_flash refresh
+                            amp_limit honk_flash charge_now charge_stop refresh
+                            (retained command messages are ignored)
     <prefix>cmd/<name>      only while exactly one vehicle is online
     (state is published below <prefix><id>/, e.g. <prefix>car1/battery/charge_level;
      account level: <prefix>status, state, error, vehicles, info/lib_version)
@@ -49,7 +50,8 @@ LBHOME = Path(os.environ.get("LBHOMEDIR", "/opt/loxberry"))
 DEFAULT_CONFIG_PATH = LBHOME / "config/plugins/polestarmqtt/config.json"
 
 DEFAULT_CONFIG = {
-    "polestar": {"email": "", "password": "", "allow_commands": False, "allow_unlock": False},
+    "polestar": {"email": "", "password": "", "allow_commands": False, "allow_unlock": False,
+                 "allow_charge": False},
     # One entry per vehicle the user wants to name or give a picture. Empty =
     # every vehicle of the account, as car1, car2, ... (see assign_vehicles).
     "vehicles": [],
@@ -113,6 +115,22 @@ SLOW_RETRY_S = 86400
 # command left the cloud, the car confirms later through the regular state.
 INVOCATION_OK = {"SENT", "DELIVERED", "SUCCESS"}
 RESPONSE_STATUS_OK = {"SUCCESS", "WARNING"}
+# A third shape: start_charging()/stop_charging() (charge now, i.e. the
+# StartOverrideChargeTimer / StopOverrideChargeTimer calls) return the bare
+# chronos status code as int. Same table and success set as the library's
+# ChronosStatus / CHRONOS_SUCCESS_STATES (models/common.py). The library also
+# returns 0 when the reply carried no status, which is judged as a failure.
+CHRONOS_STATUS = {0: "UNKNOWN_ERROR", 1: "SENT", 2: "DELIVERED", 3: "SUCCESS", 4: "SYNCED",
+                  5: "CAR_OFFLINE", 6: "CAR_ERROR", 7: "ERROR", 8: "REPLACED"}
+CHRONOS_OK = {"SENT", "DELIVERED", "SUCCESS", "SYNCED", "REPLACED"}
+
+# Charge now / stop: at least this long between two of them per vehicle, so a
+# passing cloud in a PV-surplus logic does not toggle the charger every minute.
+CHARGE_CMDS = ("charge_now", "charge_stop")
+CHARGE_MIN_INTERVAL_S = 300
+# After a charge command the car needs a moment before charging_status changes:
+# battery is read right away and once more after this delay.
+CHARGE_RECHECK_S = 45
 
 
 # Vehicle picture: Polestar's own render of the configured car, as shown on the
@@ -151,6 +169,9 @@ def vehicle_image_rotate(entry: dict) -> int:
 
 def command_outcome(resp) -> tuple[bool, str, str]:
     """(accepted, status name, message) for a command response."""
+    if isinstance(resp, int) and not isinstance(resp, bool):
+        name = CHRONOS_STATUS.get(int(resp), f"STATUS_{int(resp)}")
+        return name in CHRONOS_OK, name, ""
     inv = getattr(resp, "response", None)
     if inv is not None and hasattr(inv, "status"):
         name = getattr(inv.status, "name", str(inv.status))
@@ -197,7 +218,32 @@ def migrate_config(cfg: dict) -> dict:
                             "image_angle": old.get("image_angle", IMAGE_DEFAULT_ANGLE),
                             "image_rotate": old.get("image_rotate", 0)}]
     cfg["vehicles"] = clean_vehicles(cfg.get("vehicles"))
+    cfg["polling"] = clean_polling(cfg["polling"])
     return cfg
+
+
+POLL_MIN_S = 30
+POLL_MAX_S = 86400
+
+
+def clean_polling(raw: dict) -> dict:
+    """Intervals within POLL_MIN_S..POLL_MAX_S (ajax.cgi refuses others when saving).
+
+    Guards against a hand-edited config.json: an interval of 0 would query the
+    car without pause and could keep it awake (12 V battery).
+    """
+    out = dict(raw)
+    for key, default in DEFAULT_CONFIG["polling"].items():
+        try:
+            val = int(raw.get(key, default))
+        except (TypeError, ValueError):
+            val = default
+        clamped = min(max(val, POLL_MIN_S), POLL_MAX_S)
+        if clamped != val:
+            log.warning("polling.%s=%r ausserhalb %d..%d s - %d s verwendet", key, raw.get(key),
+                        POLL_MIN_S, POLL_MAX_S, clamped)
+        out[key] = clamped
+    return out
 
 
 def clean_vehicles(raw) -> list[dict]:
@@ -370,7 +416,8 @@ class MqttPublisher:
                 cl.publish(prefix + sub, val, retain=True)
 
         c.on_connect = on_connect
-        c.on_message = lambda _c, _u, m: handler(m.topic, m.payload.decode(errors="replace").strip())
+        c.on_message = lambda _c, _u, m: handler(m.topic, m.payload.decode(errors="replace").strip(),
+                                                 bool(m.retain))
         c.reconnect_delay_set(2, 60)
         c.connect_async(b["host"], b["port"], 30)
         c.loop_start()
@@ -509,6 +556,10 @@ class VehicleWorker:
         self._last_full = 0.0
         # SLOW section -> (consecutive failures, time of the last attempt)
         self._slow_fails: dict[str, tuple[int, float]] = {}
+        # Monotonic time of the last charge_now/charge_stop sent to the car
+        # (survives a lost session, so a reconnect does not reset the guard).
+        self._last_charge_cmd: float | None = None
+        self._rechecks: set[asyncio.Task] = set()
 
     def emit(self, sub: str, value, retain: bool = False) -> None:
         self.bridge.emit(f"{self.id}/{sub}", value, retain)
@@ -569,9 +620,10 @@ class VehicleWorker:
         return tasks
 
     def detach(self) -> None:
-        for t in list(self._streams.values()):
+        for t in list(self._streams.values()) + list(self._rechecks):
             t.cancel()
         self._streams.clear()
+        self._rechecks.clear()
         self.vehicle = None
         while not self.cmds.empty():  # never run a stale command later
             self.cmds.get_nowait()
@@ -646,6 +698,31 @@ class VehicleWorker:
         else:
             log.debug("%s: Poll %s (ausgesetzt): %s", self.id, name, detail)
 
+    async def _read_battery(self) -> None:
+        """Battery only, e.g. right after a charge command (charging_status)."""
+        try:
+            res = await asyncio.wait_for(self.vehicle.get_battery(), CALL_TIMEOUT)
+            self.publish_model("battery", res)
+            self.emit("last_poll", int(time.time()))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.warning("%s: Poll battery: %s: %s", self.id, type(exc).__name__, exc)
+
+    def _battery_recheck(self, delay: float) -> None:
+        async def later():
+            await asyncio.sleep(delay)
+            await self._read_battery()
+        t = asyncio.create_task(later(), name=f"recheck-{self.id}")
+        self._rechecks.add(t)
+        t.add_done_callback(self._rechecks.discard)
+
+    def _charge_wait(self) -> int:
+        """Seconds until the next charge command is allowed (0 = now)."""
+        if self._last_charge_cmd is None:
+            return 0
+        return max(0, int(self._last_charge_cmd + CHARGE_MIN_INTERVAL_S - time.monotonic() + 0.999))
+
     async def _poll_loop(self) -> None:
         pc = self.bridge.cfg["polling"]
         interval = {"home": pc["home_s"], "away": pc["away_s"], "charging": pc["charging_s"]}
@@ -666,11 +743,16 @@ class VehicleWorker:
             "target_soc": lambda p: v.set_target_soc(int(_num(p, None, 20, 100))),
             "amp_limit": lambda p: v.set_amp_limit(int(_num(p, None, 6, 32))),
             "honk_flash": lambda p: v.honk_flash(),
+            # Only overrides an active charge schedule (StartOverrideChargeTimer /
+            # StopOverrideChargeTimer); without a schedule the car charges anyway.
+            "charge_now": lambda p: v.start_charging(),
+            "charge_stop": lambda p: v.stop_charging(),
         }
         while True:
             name, payload = await self.cmds.get()
             ps = self.bridge.cfg["polestar"]
             res = {"cmd": name, "ok": False, "t": int(time.time())}
+            sent = False  # the command went out to the car (whatever the result)
             try:
                 if name == "refresh":
                     self._wake.set()
@@ -681,21 +763,38 @@ class VehicleWorker:
                     res["error"] = "commands disabled in config"
                 elif name == "unlock" and not ps.get("allow_unlock"):
                     res["error"] = "unlock disabled in config"
+                elif name in CHARGE_CMDS and not ps.get("allow_charge"):
+                    res["error"] = "charge commands disabled in config"
+                elif name in CHARGE_CMDS and self._charge_wait():
+                    res["error"] = f"too soon after the last charge command, retry in {self._charge_wait()} s"
                 else:
-                    resp = await asyncio.wait_for(table[name](payload), CALL_TIMEOUT)
+                    call = table[name](payload)  # a bad payload raises here, before anything is sent
+                    if name in CHARGE_CMDS:
+                        # Counts from the attempt, not the result: a refused or
+                        # timed-out command may still have reached the car.
+                        self._last_charge_cmd = time.monotonic()
+                    sent = True
+                    resp = await asyncio.wait_for(call, CALL_TIMEOUT)
                     accepted, status, message = command_outcome(resp)
                     res["ok"] = accepted
                     if status:
                         res["status"] = status
                     if not accepted:
                         res["error"] = message or f"refused by vehicle ({status})"
-                    self._wake.set()  # re-read state right after a command
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
                 res["error"] = f"{type(exc).__name__}: {exc}"
             log.info("%s: Befehl %s: %s", self.id, name, res)
             self.emit("cmd_result", json.dumps(res))
+            if sent and name in CHARGE_CMDS:
+                # charging_status should show the new state soon: battery now,
+                # and again once the car has reacted. Also after an error - the
+                # command may have reached the car anyway.
+                await self._read_battery()
+                self._battery_recheck(CHARGE_RECHECK_S)
+            elif sent:
+                self._wake.set()  # re-read state right after a command
 
 
 # ------------------------------------------------------------------ bridge ---
@@ -796,13 +895,21 @@ class Bridge:
                 self.forget(vid)
 
     # -- incoming MQTT (called from paho thread) --
-    def handle_message_threadsafe(self, topic: str, payload: str) -> None:
+    def handle_message_threadsafe(self, topic: str, payload: str, retained: bool = False) -> None:
         if self.loop:
-            self.loop.call_soon_threadsafe(self.handle_message, topic, payload)
+            self.loop.call_soon_threadsafe(self.handle_message, topic, payload, retained)
 
-    def handle_message(self, topic: str, payload: str) -> None:
+    def handle_message(self, topic: str, payload: str, retained: bool = False) -> None:
         sub = topic[len(self.pub.prefix):] if topic.startswith(self.pub.prefix) else topic
         parts = sub.split("/")
+        if retained and "cmd" in parts[:2]:
+            # A retained command would run again after every reconnect of the
+            # bridge (restart, broker restart, update) - think unlock. Never
+            # executed, and not deleted either: deleting means publishing an
+            # empty message, which would itself arrive as a command.
+            log.warning("Befehl %s als retained Nachricht ignoriert - in Loxone/MQTT ohne Retain senden "
+                        "und das retained Topic am Broker loeschen", topic)
+            return
         if len(parts) == 2 and parts[1] == "state":  # retained state of a vehicle id
             vid = parts[0]
             if not VEHICLE_ID_RE.fullmatch(vid) or vid in RESERVED_IDS:
@@ -995,6 +1102,12 @@ class DemoVehicle:
     async def stream_location(self):
         await asyncio.sleep(3600)
         yield  # pragma: no cover
+
+    async def start_charging(self):
+        return 1  # like the library: bare chronos status code, 1 = SENT
+
+    async def stop_charging(self):
+        return 1
 
     def __getattr__(self, name):
         if name.startswith("get_") or name.startswith("is_"):

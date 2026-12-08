@@ -97,6 +97,69 @@ def test_command_outcome():
     assert co(SocResponse(ResponseStatus(ResponseStatusCode.SUCCESS)))[:2] == (True, "SUCCESS")
     assert co(SocResponse(ResponseStatus(ResponseStatusCode.ERROR)))[:2] == (False, "ERROR")
     assert co({"ok": True})[0] is True  # unknown shape: not judged
+    # charge now/stop: bare chronos status code
+    assert co(1) == (True, "SENT", "") and co(4)[:2] == (True, "SYNCED")
+    assert co(5)[:2] == (False, "CAR_OFFLINE") and co(0)[:2] == (False, "UNKNOWN_ERROR")
+    assert co(42)[:2] == (False, "STATUS_42")
+
+
+def test_polling_clamped():
+    cfg = pb.migrate_config(pb._merge(pb.DEFAULT_CONFIG, {"polling": {"home_s": 0, "away_s": "x",
+                                                                      "charging_s": 10 ** 9}}))
+    assert cfg["polling"] == {"home_s": 30, "away_s": 900, "charging_s": 86400, "full_refresh_s": 3600}
+
+
+async def test_retained_command_ignored():
+    bridge, pub = make_bridge(vehicles=[{"id": "p4"}], allow_commands=True, allow_unlock=True)
+    bridge.sync_workers()
+    bridge.handle_message("polestar/p4/cmd/unlock", "", True)
+    bridge.handle_message("polestar/cmd/unlock", "", True)
+    assert results(pub, "p4") == [] and results(pub) == []
+    bridge.handle_message("polestar/p4/set/mode", "home", True)   # retained mode is fine
+    assert bridge.workers["p4"].mode == "home"
+
+
+async def test_charge_commands():
+    bridge, pub = make_bridge(allow_commands=True)
+    reads = {"battery": 0}
+    sent = []
+
+    class Car(pb.DemoVehicle):
+        async def get_battery(self):
+            reads["battery"] += 1
+            return await super().get_battery()
+
+        async def start_charging(self):
+            sent.append("start")
+            return 5  # CAR_OFFLINE
+
+        async def stop_charging(self):
+            sent.append("stop")
+            return 1  # SENT
+
+    w = bridge.worker("car1")
+    w.vehicle = Car()
+    task = asyncio.create_task(w._cmd_loop())
+
+    async def cmd(name):
+        bridge.handle_message(f"polestar/car1/cmd/{name}", "")
+        await asyncio.sleep(0.05)
+        return results(pub, "car1")[-1]
+
+    r = await cmd("charge_now")                               # own switch still off
+    assert r["ok"] is False and r["error"] == "charge commands disabled in config" and not sent
+    bridge.cfg["polestar"]["allow_charge"] = True
+    r = await cmd("charge_now")
+    assert r["ok"] is False and r["status"] == "CAR_OFFLINE" and sent == ["start"], r
+    assert reads["battery"] == 1 and len(w._rechecks) == 1     # read now + once more later
+    r = await cmd("charge_stop")                              # refused car still counts: too soon
+    assert r["ok"] is False and "too soon" in r["error"] and sent == ["start"], r
+    w._last_charge_cmd -= pb.CHARGE_MIN_INTERVAL_S
+    r = await cmd("charge_stop")
+    assert r["ok"] is True and r["status"] == "SENT" and sent == ["start", "stop"], r
+    task.cancel()
+    w.detach()
+    assert not w._rechecks
 
 
 def test_assign_vehicles():
@@ -355,7 +418,8 @@ TESTS = [test_command_outcome, test_assign_vehicles, test_clean_and_migrate_conf
          test_picture_published_before_the_car_is_known, test_vehicle_image_url,
          test_retained_values_resent_on_connect, test_renamed_vehicle_topics_are_deleted,
          test_stale_ids_deleted_when_account_is_empty, test_unknown_ids_kept_until_vehicles_are_known,
-         test_guest_vehicle_by_configured_vin, test_guest_vehicles_only_for_unknown_vins]
+         test_guest_vehicle_by_configured_vin, test_guest_vehicles_only_for_unknown_vins,
+         test_polling_clamped, test_retained_command_ignored, test_charge_commands]
 
 
 def main() -> int:

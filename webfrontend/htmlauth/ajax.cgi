@@ -279,7 +279,8 @@ sub config_get
 			password_set   => bool(length($ps->{password} // "")),
 			allow_commands => bool($ps->{allow_commands}),
 			allow_unlock   => bool($ps->{allow_unlock}),
-			vehicles       => config_vehicles($c),
+			allow_charge   => bool($ps->{allow_charge}),
+			vehicles      => config_vehicles($c),
 			topic_prefix   => $m->{topic_prefix} // "polestar/",
 			home_s         => $po->{home_s}         // 1800,
 			away_s         => $po->{away_s}         // 900,
@@ -352,6 +353,8 @@ sub config_set
 	$c->{polestar}{allow_commands} = bool($in->{allow_commands});
 	# Unlocking is separate and only meaningful with commands enabled.
 	$c->{polestar}{allow_unlock}   = bool($in->{allow_commands} && $in->{allow_unlock});
+	# Charge now / stop likewise (overrides the charge schedule).
+	$c->{polestar}{allow_charge}   = bool($in->{allow_commands} && $in->{allow_charge});
 	# The single-vehicle keys of before 0.4.0 are replaced by the list.
 	delete @{ $c->{polestar} }{qw(vin image_url image_angle image_rotate)};
 	$c->{vehicles} = \@vehicles;

@@ -650,11 +650,11 @@ function setTogglePassword() {
 	}
 }
 
-// Unlocking only makes sense with commands enabled.
+// Unlocking and charge now/stop only make sense with commands enabled.
 function setCmdChanged() {
 	var on = $("#set-allowcommands").prop("checked");
-	$("#set-allowunlock").prop("disabled", !on);
-	if (!on) { $("#set-allowunlock").prop("checked", false); }
+	$("#set-allowunlock, #set-allowcharge").prop("disabled", !on);
+	if (!on) { $("#set-allowunlock, #set-allowcharge").prop("checked", false); }
 }
 
 function setLoad() {
@@ -672,6 +672,7 @@ function setLoad() {
 			$("#set-full").val(c.full_refresh_s);
 			$("#set-allowcommands").prop("checked", !!c.allow_commands);
 			$("#set-allowunlock").prop("checked", !!c.allow_unlock);
+			$("#set-allowcharge").prop("checked", !!c.allow_charge);
 			setCmdChanged();
 			$("#set-prefix").val(c.topic_prefix || "polestar/");
 			$("#set-loglevel").text(data.log_level || "");
@@ -798,6 +799,7 @@ function setSave() {
 		full_refresh_s: $("#set-full").val(),
 		allow_commands: $("#set-allowcommands").prop("checked"),
 		allow_unlock:   $("#set-allowunlock").prop("checked"),
+		allow_charge:   $("#set-allowcharge").prop("checked"),
 		topic_prefix:   $("#set-prefix").val(),
 		vehicles:       vehicles
 	};

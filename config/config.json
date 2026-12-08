@@ -3,7 +3,8 @@
     "email": "",
     "password": "",
     "allow_commands": false,
-    "allow_unlock": false
+    "allow_unlock": false,
+    "allow_charge": false
   },
   "vehicles": [],
   "mqtt": {
