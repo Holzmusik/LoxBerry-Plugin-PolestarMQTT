@@ -97,10 +97,13 @@ def test_command_outcome():
     assert co(SocResponse(ResponseStatus(ResponseStatusCode.SUCCESS)))[:2] == (True, "SUCCESS")
     assert co(SocResponse(ResponseStatus(ResponseStatusCode.ERROR)))[:2] == (False, "ERROR")
     assert co({"ok": True})[0] is True  # unknown shape: not judged
-    # charge now/stop: bare chronos status code
-    assert co(1) == (True, "SENT", "") and co(4)[:2] == (True, "SYNCED")
-    assert co(5)[:2] == (False, "CAR_OFFLINE") and co(0)[:2] == (False, "UNKNOWN_ERROR")
-    assert co(42)[:2] == (False, "STATUS_42")
+    # charge now/stop (lib >= 0.4.0): ResponseStatusCode, only SUCCESS counts - 3 is ERROR here
+    assert co(ResponseStatusCode.SUCCESS) == (True, "SUCCESS", "")
+    assert co(ResponseStatusCode.ERROR)[:2] == (False, "ERROR")
+    assert co(ResponseStatusCode.UNDEFINED)[:2] == (False, "UNDEFINED")
+    # plain int (lib 0.3.x): same rule
+    assert co(1)[:2] == (True, "SUCCESS") and co(0)[:2] == (False, "UNDEFINED")
+    assert co(3)[:2] == (False, "STATUS_3")
 
 
 def test_polling_clamped():
@@ -131,11 +134,11 @@ async def test_charge_commands():
 
         async def start_charging(self):
             sent.append("start")
-            return 5  # CAR_OFFLINE
+            return ResponseStatusCode.ERROR
 
         async def stop_charging(self):
             sent.append("stop")
-            return 1  # SENT
+            return ResponseStatusCode.SUCCESS
 
     w = bridge.worker("car1")
     w.vehicle = Car()
@@ -150,13 +153,13 @@ async def test_charge_commands():
     assert r["ok"] is False and r["error"] == "charge commands disabled in config" and not sent
     bridge.cfg["polestar"]["allow_charge"] = True
     r = await cmd("charge_now")
-    assert r["ok"] is False and r["status"] == "CAR_OFFLINE" and sent == ["start"], r
+    assert r["ok"] is False and r["status"] == "ERROR" and sent == ["start"], r
     assert reads["battery"] == 1 and len(w._rechecks) == 1     # read now + once more later
     r = await cmd("charge_stop")                              # refused car still counts: too soon
     assert r["ok"] is False and "too soon" in r["error"] and sent == ["start"], r
     w._last_charge_cmd -= pb.CHARGE_MIN_INTERVAL_S
     r = await cmd("charge_stop")
-    assert r["ok"] is True and r["status"] == "SENT" and sent == ["start", "stop"], r
+    assert r["ok"] is True and r["status"] == "SUCCESS" and sent == ["start", "stop"], r
     task.cancel()
     w.detach()
     assert not w._rechecks

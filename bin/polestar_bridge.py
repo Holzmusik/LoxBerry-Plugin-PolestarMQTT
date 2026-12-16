@@ -116,13 +116,13 @@ SLOW_RETRY_S = 86400
 INVOCATION_OK = {"SENT", "DELIVERED", "SUCCESS"}
 RESPONSE_STATUS_OK = {"SUCCESS", "WARNING"}
 # A third shape: start_charging()/stop_charging() (charge now, i.e. the
-# StartOverrideChargeTimer / StopOverrideChargeTimer calls) return the bare
-# chronos status code as int. Same table and success set as the library's
-# ChronosStatus / CHRONOS_SUCCESS_STATES (models/common.py). The library also
-# returns 0 when the reply carried no status, which is judged as a failure.
-CHRONOS_STATUS = {0: "UNKNOWN_ERROR", 1: "SENT", 2: "DELIVERED", 3: "SUCCESS", 4: "SYNCED",
-                  5: "CAR_OFFLINE", 6: "CAR_ERROR", 7: "ERROR", 8: "REPLACED"}
-CHRONOS_OK = {"SENT", "DELIVERED", "SUCCESS", "SYNCED", "REPLACED"}
+# StartOverrideChargeTimer / StopOverrideChargeTimer calls) return a bare code.
+# Since 0.4.0 (checked against 0.4.0b5) it is a ResponseStatusCode the library
+# maps itself: SUCCESS (1) only when the car side said SUCCESS, else ERROR (3)
+# or UNDEFINED (0). Note: 3 is NOT success here, unlike the chronos lifecycle
+# enum. 0.3.x returned a plain int read from the wrong field (practically
+# always 0); a plain int is judged the same way: only 1 is success.
+CHARGE_NOW_SUCCESS = 1
 
 # Charge now / stop: at least this long between two of them per vehicle, so a
 # passing cloud in a PV-surplus logic does not toggle the charger every minute.
@@ -170,8 +170,12 @@ def vehicle_image_rotate(entry: dict) -> int:
 def command_outcome(resp) -> tuple[bool, str, str]:
     """(accepted, status name, message) for a command response."""
     if isinstance(resp, int) and not isinstance(resp, bool):
-        name = CHRONOS_STATUS.get(int(resp), f"STATUS_{int(resp)}")
-        return name in CHRONOS_OK, name, ""
+        ok = int(resp) == CHARGE_NOW_SUCCESS
+        if isinstance(resp, enum.Enum):
+            name = resp.name
+        else:
+            name = "SUCCESS" if ok else ("UNDEFINED" if int(resp) == 0 else f"STATUS_{int(resp)}")
+        return ok, name, ""
     inv = getattr(resp, "response", None)
     if inv is not None and hasattr(inv, "status"):
         name = getattr(inv.status, "name", str(inv.status))
@@ -1104,7 +1108,7 @@ class DemoVehicle:
         yield  # pragma: no cover
 
     async def start_charging(self):
-        return 1  # like the library: bare chronos status code, 1 = SENT
+        return 1  # like the library: bare status code, 1 = SUCCESS
 
     async def stop_charging(self):
         return 1

@@ -77,6 +77,8 @@
 		".ps-account-label{font-weight:700;}.ps-account-err{opacity:.85;}.ps-account-lib{margin-left:auto;opacity:.6;font-size:.8rem;}" +
 		".ps-veh{margin:0 0 28px;}.ps-veh .ps-hero{margin-bottom:10px;}" +
 		".ps-veh-title{display:flex;align-items:center;gap:8px;font-size:1.05rem;font-weight:600;}" +
+		".ps-veh-name{font-size:1.25rem;font-weight:700;}" +
+		".ps-veh-title.has-name .ps-veh-model{font-weight:400;opacity:.75;}" +
 		".ps-veh-id{font-family:var(--lb-font-mono);font-size:.75rem;font-weight:400;opacity:.7;padding:1px 7px;border:1px solid rgba(255,255,255,.3);border-radius:4px;}" +
 		".ps-mode-hint{text-align:center;}.ps-all{margin-top:10px;}" +
 		// Settings: vehicle editor
@@ -388,7 +390,7 @@ function vBlockHtml(id) {
 				'<circle class="ps-ring-bg" cx="60" cy="60" r="52"></circle><circle class="ps-ring-fg" cx="60" cy="60" r="52"></circle></svg>' +
 				'<div class="ps-ring-text"><span class="ps-soc">–</span><small>%</small></div></div>' +
 			'<div class="ps-hero-info">' +
-				'<div class="ps-veh-title"><span class="ps-veh-model"></span><span class="ps-veh-id"></span></div>' +
+				'<div class="ps-veh-title"><span class="ps-veh-name"></span><span class="ps-veh-model"></span><span class="ps-veh-id"></span></div>' +
 				'<div class="ps-chip-row"><span class="ps-chip ps-chip-state">…</span><span class="ps-chip ps-chip-mode">…</span>' +
 					'<span class="ps-chip ps-chip-charge" style="display:none"></span></div>' +
 				'<div class="ps-range"><span class="ps-range-v">–</span> <small class="ps-range-unit"></small></div>' +
@@ -444,8 +446,12 @@ function vVehicle(block, id, v, data, acc) {
 	Object.keys(v).forEach(function(k) { if (k.indexOf(pre) === 0) { mine[k.substr(pre.length)] = v[k]; } });
 
 	vImage(block.find(".ps-car"), (data.images || {})[id]);
+	// Display name from the settings (free text); the id badge only when it says more.
+	var name = (data.names || {})[id] || "";
+	block.find(".ps-veh-name").text(name).toggle(!!name);
+	block.find(".ps-veh-title").toggleClass("has-name", !!name);
 	block.find(".ps-veh-model").text(mine["info/model"] || "");
-	block.find(".ps-veh-id").text(id);
+	block.find(".ps-veh-id").text(id).toggle(name.toLowerCase() !== id);
 
 	// The vehicle's own state; without a session the account state says why.
 	var st = mine.state === "online" ? [vText.ST_ONLINE, "ok"]
@@ -601,6 +607,8 @@ var setMsg = {
 	V_TITLE:       "<TMPL_VAR POLESTAR.SET_VEHICLE>",
 	V_ID:          "<TMPL_VAR POLESTAR.SET_VEHICLE_ID>",
 	V_ID_HELP:     "<TMPL_VAR POLESTAR.SET_VEHICLE_ID_HELP>",
+	V_NAME:        "<TMPL_VAR POLESTAR.SET_VEHICLE_NAME>",
+	V_NAME_HELP:   "<TMPL_VAR POLESTAR.SET_VEHICLE_NAME_HELP>",
 	V_VIN:         "<TMPL_VAR POLESTAR.SET_VIN>",
 	V_VIN_HELP:    "<TMPL_VAR POLESTAR.SET_VIN_HELP>",
 	V_IMG:         "<TMPL_VAR POLESTAR.SET_IMAGE_URL>",
@@ -700,16 +708,18 @@ function setVehicleRow(e) {
 		'<div class="ps-vrow-head"><strong class="ps-vrow-title"></strong>' +
 			'<button type="button" class="lb-btn lb-btn-icon ps-vrow-del" title="' + gwEsc(setMsg.V_REMOVE) + '"><i class="pi pi-trash"></i></button></div>' +
 		field(setMsg.V_ID, '<input class="lb-input ps-v-id" type="text" maxlength="24" autocomplete="off" placeholder="p4">', setMsg.V_ID_HELP) +
+		field(setMsg.V_NAME, '<input class="lb-input ps-v-name" type="text" maxlength="32" autocomplete="off" placeholder="Sascha">', setMsg.V_NAME_HELP) +
 		field(setMsg.V_VIN, '<input class="lb-input ps-v-vin" type="text" maxlength="17" autocomplete="off">', setMsg.V_VIN_HELP) +
 		field(setMsg.V_IMG, '<input class="lb-input ps-v-img" type="text" autocomplete="off" placeholder="https://car-images.polestar.com/…/default.png">', setMsg.V_IMG_HELP) +
 		field(setMsg.V_ANGLE, '<select class="lb-input ps-v-angle">' + opts + '</select>', "") +
 		'<div class="ps-car-preview" style="display:none"><div class="ps-car"><img alt="" referrerpolicy="no-referrer"></div></div>' +
 	'</div>');
 	row.find(".ps-v-id").val(e.id || "");
+	row.find(".ps-v-name").val(e.name || "");
 	row.find(".ps-v-vin").val(e.vin || "");
 	row.find(".ps-v-img").val(e.image_url || "");
 	row.find(".ps-v-angle").val(e.image_angle == 5 && e.image_rotate == 90 ? "5r" : String(e.image_angle == null ? 3 : e.image_angle));
-	row.find(".ps-v-id").on("input", setVehicleTitles);
+	row.find(".ps-v-id, .ps-v-name").on("input", setVehicleTitles);
 	row.find(".ps-v-img").on("input", function() { setImagePreview(row); });
 	row.find(".ps-v-angle").on("change", function() { setImagePreview(row); });
 	row.find(".ps-vrow-del").on("click", function() { row.remove(); setVehicleTitles(); });
@@ -726,8 +736,8 @@ function setVehicleAdd(e) {
 
 function setVehicleTitles() {
 	$("#set-vehicles .ps-vrow").each(function(i) {
-		var id = $.trim($(this).find(".ps-v-id").val() || "");
-		$(this).find(".ps-vrow-title").text(setMsg.V_TITLE + " " + (i + 1) + (id ? " · " + id : ""));
+		var label = $.trim($(this).find(".ps-v-name").val() || "") || $.trim($(this).find(".ps-v-id").val() || "");
+		$(this).find(".ps-vrow-title").text(setMsg.V_TITLE + " " + (i + 1) + (label ? " · " + label : ""));
 	});
 }
 
@@ -783,6 +793,7 @@ function setSave() {
 		var sel = row.find(".ps-v-angle").val() || "3";
 		vehicles.push({
 			id:           $.trim(row.find(".ps-v-id").val() || ""),
+			name:         $.trim(row.find(".ps-v-name").val() || ""),
 			vin:          $.trim(row.find(".ps-v-vin").val() || ""),
 			image_url:    $.trim(row.find(".ps-v-img").val() || ""),
 			image_angle:  sel === "5r" ? "5" : sel,

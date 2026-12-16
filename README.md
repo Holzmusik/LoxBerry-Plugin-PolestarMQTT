@@ -18,7 +18,8 @@ veröffentlicht.
 3. Im Kopf der Seite **Starten**. Ohne Zugangsdaten startet die Bridge nicht.
 4. Im MQTT Gateway V2 unter *Subscriptions* die Gruppe `polestar` suchen und die gewünschten Datenpunkte anhaken
    (der Gateway erkennt die Topics selbst, nichts von Hand eintragen). Der Reiter *Fahrzeug* hat dafür einen Direktlink.
-5. Optional unter *Einstellungen → Fahrzeuge* je Fahrzeug eine **Kennung** (z. B. `p4`), die **VIN** und ein
+5. Optional unter *Einstellungen → Fahrzeuge* je Fahrzeug eine **Kennung** (z. B. `p4`), einen **Anzeigenamen**
+   (frei mit Groß-/Kleinschreibung, nur für die Plugin-Seite, die Topics behalten die Kennung), die **VIN** und ein
    **Fahrzeugbild** festlegen. Ohne Eintrag heißen die Fahrzeuge des Kontos `car1`, `car2` usw.; die Einstellungsseite
    zeigt, was die Bridge im Konto gefunden hat, und übernimmt die VIN per Knopf.
    Fahrzeugbild: auf polestar.com anmelden, Bestellung bzw. Fahrzeug öffnen, mit der rechten Maustaste auf das Auto
@@ -79,6 +80,8 @@ no_vehicle/error), `error`, `info/lib_version`, `vehicles` (JSON-Liste der gefun
 - Übersteuert nur einen **aktiven Ladeplan** des Fahrzeugs (Polestar-Dienste `StartOverrideChargeTimer` /
   `StopOverrideChargeTimer`). Ohne Ladeplan lädt das Auto beim Einstecken ohnehin; ob `charge_stop` dann ein
   laufendes Laden beendet, ist nicht getestet – zum Begrenzen ohne Ladeplan besser `target_soc` bzw. die Wallbox.
+- `ok:true` nur bei `status: SUCCESS`, sonst `ERROR` bzw. `UNDEFINED`. Ein verlässliches Ergebnis braucht die
+  Bibliothek ab 0.4.0 (Vorabversion, Reiter *Update*); 0.3.x meldet auch erfolgreiche Ladebefehle als fehlgeschlagen.
 - Eigener Schalter *Laden sofort starten / stoppen erlauben* (Standard aus, nur zusammen mit den Befehlen).
 - Zwischen zwei Ladebefehlen je Fahrzeug liegen mindestens **5 Minuten** (gezählt ab dem Senden, auch wenn das Auto
   ablehnt), damit z. B. eine PV-Überschusslogik bei Wolken nicht ständig startet und stoppt. Zu früh:

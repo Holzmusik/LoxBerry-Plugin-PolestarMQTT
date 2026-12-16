@@ -130,6 +130,17 @@ sub image_rotate
 	return ($angle == 5 && ($rotate // 0) eq "90") ? 90 : 0;
 }
 
+# Display name of a vehicle: only for the web UI, free text (upper case, spaces,
+# umlauts), unlike the id, which is part of the topics. No control characters,
+# at most 32 characters. The UI inserts it as text, never as HTML.
+sub display_name
+{
+	my ($raw) = @_;
+	my $name = pt_trim($raw // "");
+	$name =~ s/[\x00-\x1f\x7f]//g;
+	return substr($name, 0, 32);
+}
+
 # The configured vehicles, normalized. Settings from before 0.4.0 (one VIN and
 # one picture directly in "polestar") appear as vehicle "car1" - the same
 # migration as migrate_config() in polestar_bridge.py; written on the next save.
@@ -148,6 +159,7 @@ sub config_vehicles
 		my $angle = image_angle($e->{image_angle});
 		push @out, {
 			id           => lc(pt_trim($e->{id} // "")),
+			name         => display_name($e->{name}),
 			vin          => uc(pt_trim($e->{vin} // "")),
 			image_url    => image_base($e->{image_url}),
 			image_angle  => $angle,
@@ -182,6 +194,7 @@ sub vehicle_status
 		now        => time(),
 		images     => \%images,
 		configured => [ map { $_->{id} } @$vehicles ],
+		names      => { map { $_->{id} => $_->{name} } grep { length($_->{name}) } @$vehicles },
 	);
 	if (!$snap || ref($snap->{values}) ne "HASH") {
 		return { %common, available => JSON::PP::false };
@@ -326,7 +339,8 @@ sub config_set
 		my $id        = lc(pt_trim($e->{id} // ""));
 		my $vin       = uc(pt_trim($e->{vin} // ""));
 		my $image_raw = pt_trim($e->{image_url} // "");
-		next if (!length($id) && !length($vin) && !length($image_raw));
+		my $name      = display_name($e->{name});
+		next if (!length($id) && !length($vin) && !length($image_raw) && !length($name));
 		return { ok => JSON::PP::false, error_key => "UI_VEHICLE_ID_INVALID", detail => $id }
 			if ($id !~ $VEHICLE_ID_RE || $RESERVED_IDS{$id});
 		return { ok => JSON::PP::false, error_key => "UI_VEHICLE_ID_DUP", detail => $id } if ($ids{$id}++);
@@ -339,7 +353,7 @@ sub config_set
 		return { ok => JSON::PP::false, error_key => "UI_IMAGE_INVALID", detail => $id }
 			if (length($image_raw) && !length($image_url));
 		my $angle = image_angle($e->{image_angle});
-		push @vehicles, { id => $id, vin => $vin, image_url => $image_url,
+		push @vehicles, { id => $id, name => $name, vin => $vin, image_url => $image_url,
 		                  image_angle => $angle, image_rotate => image_rotate($angle, $e->{image_rotate}) };
 	}
 	return { ok => JSON::PP::false, error_key => "UI_VEHICLES_MAX" } if (@vehicles > $MAX_VEHICLES);
@@ -388,6 +402,21 @@ sub set_channel
 # Version and update
 ##############################################################################
 
+# PyPI versions follow PEP 440, where a pre-release comes BEFORE its release:
+# 0.4.0.dev1 < 0.4.0a1 < 0.4.0b5 < 0.4.0rc1 < 0.4.0 < 0.4.0.post1. dpkg reads
+# "0.4.0b5" as 0.4.0 plus a suffix, i.e. newer than 0.4.0, and would never offer
+# the release over its own beta. In dpkg syntax "~" sorts before everything,
+# even the end of the string, so the pre-release markers get one ("~~" for dev,
+# which comes before alpha). PyPI hands out normalized versions (a, b, rc, dev).
+sub dpkg_version
+{
+	my ($v) = @_;
+	$v = lc($v);
+	$v =~ s/[._-]?dev(\d*)/~~dev$1/;
+	$v =~ s/(\d)[._-]?(a|b|rc)(\d*)/$1~$2$3/;
+	return $v;
+}
+
 sub version_info
 {
 	my ($force) = @_;
@@ -402,8 +431,10 @@ sub version_info
 
 	my $update = 0;
 	if (length($current) && length($available)) {
-		# dpkg orders version strings properly; "!=" would also offer a downgrade.
-		$update = 1 if (system("dpkg", "--compare-versions", $available, "gt", $current) == 0);
+		# dpkg orders version strings properly once pre-releases are marked with
+		# "~" (dpkg_version); "!=" would also offer a downgrade.
+		$update = 1 if (system("dpkg", "--compare-versions", dpkg_version($available), "gt",
+		                       dpkg_version($current)) == 0);
 	}
 	elsif (!length($current) && length($available)) {
 		$update = 1;
