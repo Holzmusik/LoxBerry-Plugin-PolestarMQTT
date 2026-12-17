@@ -73,8 +73,9 @@ no_vehicle/error), `error`, `info/lib_version`, `vehicles` (JSON-Liste der gefun
   ein abgelehnter Befehl (Auto offline, Zeitüberschreitung, nicht erlaubt) ergibt `ok:false` mit dem Status.
   Befehle an ein Fahrzeug, das gerade nicht online ist, werden sofort abgewiesen (`vehicle not online`) und nicht
   aufgehoben – sonst liefe z. B. ein Entriegeln irgendwann später.
-- Befehle **ohne Retain** senden. Retained Befehle ignoriert die Bridge (mit Warnung im Log), sonst würden sie nach jedem
-  Neustart von Bridge oder Broker erneut ausgeführt. Ein versehentlich retained gesendetes Topic am Broker löschen.
+- Befehle **ohne Retain** senden. Retained Befehle führt die Bridge nicht aus, sonst würden sie nach jedem Neustart von
+  Bridge oder Broker erneut ausgeführt. Stattdessen meldet sie einen Fehler im Log und `cmd_result` mit
+  `{"cmd":"<name>","ok":false,"error":"retained ignored"}`. Ein versehentlich retained gesendetes Topic am Broker löschen.
 
 ### Laden sofort starten / stoppen (`charge_now`, `charge_stop`)
 - Übersteuert nur einen **aktiven Ladeplan** des Fahrzeugs (Polestar-Dienste `StartOverrideChargeTimer` /

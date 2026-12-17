@@ -382,6 +382,17 @@ def resolve_broker(cfg: dict) -> dict:
             "username": m.get("username", ""), "password": m.get("password", "")}
 
 
+# Topics the bridge listens to, below the prefix. None of them may match what
+# the bridge publishes itself (<id>/cmd_result, <id>/mode, <id>/state, ...).
+SUBSCRIPTIONS = (
+    "set/#",      # set/mode for all vehicles
+    "cmd/#",      # cmd/<name> while exactly one vehicle is online
+    "+/set/#",    # <id>/set/mode
+    "+/cmd/#",    # <id>/cmd/<name>
+    "+/state",    # retained: which vehicle ids the broker still holds
+)
+
+
 class MqttPublisher:
     def __init__(self, cfg: dict, config_path: Path):
         self.prefix = _prefix(cfg)
@@ -410,9 +421,8 @@ class MqttPublisher:
 
         def on_connect(cl, _u, _f, rc, _p=None):
             log.info("MQTT verbunden (%s:%s) rc=%s", b["host"], b["port"], rc)
-            cl.subscribe(prefix + "set/#")
-            cl.subscribe(prefix + "cmd/#")
-            cl.subscribe(prefix + "+/state")   # retained: which vehicle ids the broker still holds
+            for sub in SUBSCRIPTIONS:
+                cl.subscribe(prefix + sub)
             cl.publish(prefix + "status", "online", retain=True)
             with self._lock:
                 pending = list(self._retained.items())
@@ -911,8 +921,16 @@ class Bridge:
             # bridge (restart, broker restart, update) - think unlock. Never
             # executed, and not deleted either: deleting means publishing an
             # empty message, which would itself arrive as a command.
-            log.warning("Befehl %s als retained Nachricht ignoriert - in Loxone/MQTT ohne Retain senden "
-                        "und das retained Topic am Broker loeschen", topic)
+            log.error("Befehl %s als retained Nachricht ignoriert - in Loxone/MQTT ohne Retain senden "
+                      "und das retained Topic am Broker loeschen", topic)
+            res = None
+            if len(parts) == 2 and parts[0] == "cmd":
+                res, emit = parts[1], self.emit
+            elif len(parts) == 3 and parts[1] == "cmd" and parts[0] in self.workers:
+                res, emit = parts[2], self.workers[parts[0]].emit
+            if res:  # to cmd_result, never to a cmd topic
+                emit("cmd_result", json.dumps({"cmd": res, "ok": False, "t": int(time.time()),
+                                               "error": "retained ignored"}))
             return
         if len(parts) == 2 and parts[1] == "state":  # retained state of a vehicle id
             vid = parts[0]

@@ -115,11 +115,78 @@ def test_polling_clamped():
 async def test_retained_command_ignored():
     bridge, pub = make_bridge(vehicles=[{"id": "p4"}], allow_commands=True, allow_unlock=True)
     bridge.sync_workers()
+    w = bridge.workers["p4"]
+    w.vehicle = pb.DemoVehicle()                   # online: the command would really run
     bridge.handle_message("polestar/p4/cmd/unlock", "", True)
-    bridge.handle_message("polestar/cmd/unlock", "", True)
-    assert results(pub, "p4") == [] and results(pub) == []
+    bridge.handle_message("polestar/cmd/lock", "", True)
+    bridge.handle_message("polestar/nope/cmd/lock", "", True)      # unknown id: log only
+    assert w.cmds.empty()
+    r = results(pub, "p4")
+    assert [(x["cmd"], x["ok"], x["error"]) for x in r] == [("unlock", False, "retained ignored")], r
+    r = results(pub)
+    assert [(x["cmd"], x["ok"], x["error"]) for x in r] == [("lock", False, "retained ignored")], r
+    assert not [s for s, _ in pub.sent if "/cmd/" in "/" + s]      # never published to a cmd topic
     bridge.handle_message("polestar/p4/set/mode", "home", True)   # retained mode is fine
-    assert bridge.workers["p4"].mode == "home"
+    assert w.mode == "home"
+
+
+def _topic_matches(pattern, topic):
+    p, t = pattern.split("/"), topic.split("/")
+    for i, part in enumerate(p):
+        if part == "#":
+            return True
+        if i >= len(t) or (part != "+" and part != t[i]):
+            return False
+    return len(p) == len(t)
+
+
+def test_vehicle_topics_subscribed():
+    import types
+    subs = []
+
+    class FakeClient:
+        def __init__(self, *_a, **_k):
+            pass
+
+        def subscribe(self, topic):
+            subs.append(topic)
+
+        def publish(self, *_a, **_k):
+            pass
+
+        def __getattr__(self, _name):                         # will_set, connect_async, ...
+            return lambda *_a, **_k: None
+
+    fake = types.ModuleType("paho.mqtt.client")
+    fake.Client = FakeClient
+    fake.CallbackAPIVersion = types.SimpleNamespace(VERSION2=2)
+    saved = {k: sys.modules.get(k) for k in ("paho", "paho.mqtt", "paho.mqtt.client")}
+    sys.modules.update({"paho": types.ModuleType("paho"), "paho.mqtt": types.ModuleType("paho.mqtt"),
+                        "paho.mqtt.client": fake})
+    sys.modules["paho"].mqtt = sys.modules["paho.mqtt"]
+    sys.modules["paho.mqtt"].client = fake
+    try:
+        cfg = pb.load_config(NO_CONFIG)
+        cfg["mqtt"].update(use_local_broker=False, host="localhost")
+        pub = pb.MqttPublisher(cfg, NO_CONFIG)
+        pub.start(lambda *_a: None)
+        pub.client.on_connect(pub.client, None, None, 0)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+
+    def heard(sub):
+        return any(_topic_matches(s, "polestar/" + sub) for s in subs)
+
+    for sub in ("sascha/cmd/refresh", "sascha/set/mode", "cmd/refresh", "set/mode", "sascha/state"):
+        assert heard(sub), (sub, subs)
+    # Nothing the bridge publishes itself may come back as a message.
+    for sub in ("sascha/cmd_result", "cmd_result", "sascha/mode", "sascha/battery/charge_level",
+                "sascha/info/image_url", "status", "state", "vehicles", "info/lib_version"):
+        assert not heard(sub), (sub, subs)
 
 
 async def test_charge_commands():
@@ -422,7 +489,8 @@ TESTS = [test_command_outcome, test_assign_vehicles, test_clean_and_migrate_conf
          test_retained_values_resent_on_connect, test_renamed_vehicle_topics_are_deleted,
          test_stale_ids_deleted_when_account_is_empty, test_unknown_ids_kept_until_vehicles_are_known,
          test_guest_vehicle_by_configured_vin, test_guest_vehicles_only_for_unknown_vins,
-         test_polling_clamped, test_retained_command_ignored, test_charge_commands]
+         test_polling_clamped, test_retained_command_ignored, test_charge_commands,
+         test_vehicle_topics_subscribed]
 
 
 def main() -> int:
