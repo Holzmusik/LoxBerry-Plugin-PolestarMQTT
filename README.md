@@ -96,6 +96,20 @@ Nicht jedes Modell bietet jeden Dienst (beim Polestar 4 laut Bibliothek z. B. ke
 Ein Abschnitt der stündlichen Vollabfrage, der dreimal in Folge scheitert, wird danach nur noch einmal täglich
 und ohne Warnung im Log versucht.
 
+## MQTT über TLS
+Die Bridge nutzt den Broker, den LoxBerry kennt (MQTT Gateway). Unter *Einstellungen -> MQTT* lässt sich die
+Verbindung verschlüsseln:
+1. „MQTT über TLS“ anhaken, TLS-Port eintragen (Standard 8883).
+2. Das CA-Zertifikat hochladen (PEM oder DER). Bei einem selbst signierten Broker-Zertifikat ist das dieses Zertifikat selbst.
+   Ohne Datei gelten die öffentlichen Zertifizierungsstellen des Systems.
+3. „Broker-Adresse laut Zertifikat“: die Adresse, auf die das Broker-Zertifikat ausgestellt ist, z. B. `192.168.1.12`.
+   Leer lassen, wenn LoxBerry den Broker schon unter dieser Adresse kennt. Beim Hochladen wird sie vorgeschlagen.
+4. „Verbindung testen“ prüft die Werte aus dem Formular, auch vor dem Speichern. Danach speichern und die Bridge neu starten.
+
+Das Zertifikat wird immer geprüft (kein „unsicher“-Schalter), Mindestversion TLS 1.2. Das CA-Zertifikat liegt als
+`mqtt-ca.pem` im Konfigurationsordner und übersteht Plugin-Updates. Ohne TLS warnt die Bridge im Log, sobald der Broker
+nicht auf demselben Gerät läuft.
+
 ## Technik
 - Kein systemd: `bin/watchdog.pl` startet und überwacht die Bridge als User `loxberry` (Start/Stop/Restart/Check, Stopp-Marker
   in der Config überlebt Neustart und Update, Fehlerzähler max. 5). `daemon/daemon` prüft beim Boot, `cron/cron.05min` alle 5 Minuten.
@@ -107,7 +121,7 @@ und ohne Warnung im Log versucht.
 - Passwort: AES-256-GCM in `config.json`, Schlüssel `secret.key` daneben. Das Passwort wird nie an den Browser zurückgegeben.
   Konfiguration lesen/schreiben und der manuelle Moduswechsel verlangen serverseitig die SecurePIN.
 - Healthcheck (`bin/healthcheck`): Prozess, Bibliotheksversion, Konfiguration, Anmeldestatus.
-- Offline-Test: `python3 tests/demo_test.py`; manuell: `bin/polestar_bridge.py run --demo --print`.
+- Offline-Test: `python3 tests/demo_test.py` und `python3 tests/mqtttls_test.py`; manuell: `bin/polestar_bridge.py run --demo --print`.
 
 ## Sicherheit
 Die Daten enthalten die Fahrzeugposition, die Polestar ID erlaubt Orten und Steuern. Topics nicht ins Internet freigeben,

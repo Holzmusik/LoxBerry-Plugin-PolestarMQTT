@@ -17,6 +17,8 @@ use lib $lbpbindir;
 use LoxBerry::IO;
 use PolestarMQTT qw(plugin_config installed_version bridge_installed snapshot derive_log_level pt_trim);
 
+# Uploads are a CA certificate (a few KB) at most.
+$CGI::POST_MAX = 1024 * 1024;
 my $cgi    = CGI->new;
 my $q      = $cgi->Vars;
 my $action = $q->{action} || "";
@@ -26,6 +28,8 @@ my $pkg         = "$lbpbindir/polestar_pkg.sh";
 my $bridge_py   = "$lbpbindir/polestar_bridge.py";
 my $venv_python = "$lbhomedir/data/plugins/$lbpplugindir/venv/bin/python";
 my $config_file = "$lbpconfigdir/config.json";
+my $mqtttls_py  = "$lbpbindir/mqtttls.py";
+my $ca_file     = "$lbpconfigdir/mqtt-ca.pem";
 
 my $rundir        = "/var/run/shm/$lbpplugindir";
 my $update_pid    = "$rundir/update.pid";
@@ -295,6 +299,9 @@ sub config_get
 			allow_charge   => bool($ps->{allow_charge}),
 			vehicles      => config_vehicles($c),
 			topic_prefix   => $m->{topic_prefix} // "polestar/",
+			mqtt_tls       => bool($m->{tls}),
+			mqtt_tls_port  => $m->{tls_port} || 8883,
+			mqtt_tls_host  => $m->{tls_host} // "",
 			home_s         => $po->{home_s}         // 1800,
 			away_s         => $po->{away_s}         // 900,
 			charging_s     => $po->{charging_s}     // 300,
@@ -330,6 +337,12 @@ sub config_set
 	$prefix = "polestar/" if ($prefix eq "");
 	return { ok => JSON::PP::false, error_key => "UI_PREFIX_INVALID" } if ($prefix =~ /[+#\s]/);
 	$prefix .= "/" if ($prefix !~ m{/\z});
+
+	# MQTT over TLS. The host is the address the broker certificate names
+	# (empty = the broker LoxBerry reports).
+	my ($tls, $tls_port, $tls_host) = tls_fields($in);
+	return { ok => JSON::PP::false, error_key => "UI_TLS_PORT_INVALID" } if (!defined($tls_port));
+	return { ok => JSON::PP::false, error_key => "UI_TLS_HOST_INVALID" } if (!defined($tls_host));
 
 	# Vehicles. A completely empty row is ignored; everything else must be valid.
 	my $rows = ref($in->{vehicles}) eq "ARRAY" ? $in->{vehicles} : [];
@@ -380,11 +393,108 @@ sub config_set
 	}
 
 	$c->{mqtt}{topic_prefix} = $prefix;
+	$c->{mqtt}{tls}          = bool($tls);
+	$c->{mqtt}{tls_port}     = $tls_port;
+	$c->{mqtt}{tls_host}     = $tls_host;
 	$c->{polling}{$_} = $poll{$_} foreach (keys %poll);
 	$c->{default_mode} = $mode;
 
 	return { ok => JSON::PP::false, error_key => "UI_SAVE_FAILED" } if (!write_config_file($c));
 	return { ok => JSON::PP::true };
+}
+
+##############################################################################
+# MQTT over TLS: CA certificate and connection test (bin/mqtttls.py)
+##############################################################################
+
+my $HOST_RE = qr{\A[A-Za-z0-9.:\-]{0,253}\z};
+
+# Returns (tls, port, host); port or host undef when invalid.
+sub tls_fields
+{
+	my ($in) = @_;
+	my $tls  = ($in->{mqtt_tls} && $in->{mqtt_tls} ne "false") ? 1 : 0;
+	my $port = pt_trim($in->{mqtt_tls_port} // "8883");
+	$port = "8883" if ($port eq "");
+	$port = ($port =~ /\A\d{1,5}\z/ && $port >= 1 && $port <= 65535) ? int($port) : undef;
+	my $host = pt_trim($in->{mqtt_tls_host} // "");
+	$host = undef if ($host !~ $HOST_RE);
+	return ($tls, $port, $host);
+}
+
+# Runs mqtttls.py with the venv Python, list form (no shell), and decodes
+# its single JSON line.
+sub run_mqtttls
+{
+	my (@args) = @_;
+	return { ok => JSON::PP::false, error_key => "UI_LIB_MISSING" } if (!-x $venv_python);
+	my ($out, $in);
+	my $pid = eval { open2($out, $in, $venv_python, $mqtttls_py, @args) };
+	return { ok => JSON::PP::false, error_key => "UI_AJAX_FAILED" } if (!$pid);
+	close($in);
+	my $text = do { local $/; <$out> };
+	close($out);
+	waitpid($pid, 0);
+	my $res = eval { JSON::PP->new->decode($text // "") };
+	return (ref($res) eq "HASH") ? $res : { ok => JSON::PP::false, error_key => "UI_AJAX_FAILED" };
+}
+
+sub mqtt_ca_info { return run_mqtttls("ca-info", $ca_file); }
+
+sub mqtt_ca_upload
+{
+	my $fh = $cgi->upload("cafile");
+	return { ok => JSON::PP::false, error_key => "UI_CA_INVALID" } if (!$fh);
+	my $data = "";
+	binmode($fh);
+	read($fh, $data, 256 * 1024 + 1);
+	return { ok => JSON::PP::false, error_key => "UI_CA_INVALID" }
+		if (!length($data) || length($data) > 256 * 1024);
+
+	my $tmp = "$lbpconfigdir/.mqtt-ca-upload.$$";
+	my $old = umask(0077);
+	my $ok = open(my $out, ">", $tmp);
+	umask($old);
+	return { ok => JSON::PP::false, error_key => "UI_SAVE_FAILED" } if (!$ok);
+	binmode($out);
+	print $out $data;
+	close($out);
+
+	# Suggest the address the certificate names, starting from the form value
+	# or the broker LoxBerry reports.
+	my $host = pt_trim($q->{mqtt_tls_host} // "");
+	if ($host eq "") {
+		my $mqtt = eval { LoxBerry::IO::mqtt_connectiondetails() } || {};
+		$host = $mqtt->{brokerhost} // "";
+	}
+	$host = "" if ($host !~ $HOST_RE);
+	my $res = run_mqtttls("ca-import", $tmp, $ca_file, $host);
+	unlink($tmp);
+	$res = { ok => JSON::PP::false, error_key => "UI_CA_INVALID" } if (!$res->{ok} && !$res->{error_key});
+	return $res;
+}
+
+sub mqtt_ca_remove
+{
+	unlink($ca_file) if (-e $ca_file);
+	return { ok => bool(!-e $ca_file), present => JSON::PP::false };
+}
+
+# Tests the values from the form, so it works before saving. The broker
+# credentials go to the child through the environment, never as arguments.
+sub mqtt_test
+{
+	my ($tls, $port, $host) = tls_fields($q);
+	return { ok => JSON::PP::false, error_key => "UI_TLS_PORT_INVALID" } if (!defined($port));
+	return { ok => JSON::PP::false, error_key => "UI_TLS_HOST_INVALID" } if (!defined($host));
+	my $mqtt = eval { LoxBerry::IO::mqtt_connectiondetails() } || {};
+	local $ENV{POLESTARMQTT_MQTT_HOST} = $mqtt->{brokerhost} // "";
+	local $ENV{POLESTARMQTT_MQTT_PORT} = $mqtt->{brokerport} || 1883;
+	local $ENV{POLESTARMQTT_MQTT_USER} = $mqtt->{brokeruser} // "";
+	local $ENV{POLESTARMQTT_MQTT_PASS} = $mqtt->{brokerpass} // "";
+	my $res = run_mqtttls("mqtt-test", $config_file, $tls, $port, $host);
+	$res->{tested} = JSON::PP::true;
+	return $res;
 }
 
 # Only the release channel; kept out of the PIN so the Update tab need not ask.
@@ -531,6 +641,18 @@ elsif ($action eq "checksecpin") {
 elsif ($action eq "config-get")  { $response = require_pin($q->{secpin}, \&config_get); }
 elsif ($action eq "config-set") {
 	$response = is_post() ? require_pin($q->{secpin}, sub { config_set($q->{config}) }) : need_post();
+}
+elsif ($action eq "mqtt-ca-info") {
+	$response = is_post() ? require_pin($q->{secpin}, \&mqtt_ca_info) : need_post();
+}
+elsif ($action eq "mqtt-ca-upload") {
+	$response = is_post() ? require_pin($q->{secpin}, \&mqtt_ca_upload) : need_post();
+}
+elsif ($action eq "mqtt-ca-remove") {
+	$response = is_post() ? require_pin($q->{secpin}, \&mqtt_ca_remove) : need_post();
+}
+elsif ($action eq "mqtt-test") {
+	$response = is_post() ? require_pin($q->{secpin}, \&mqtt_test) : need_post();
 }
 elsif ($action eq "set-channel") { $response = is_post() ? set_channel($q->{channel}) : need_post(); }
 elsif ($action eq "version-info")    { $response = version_info(0); }

@@ -56,7 +56,10 @@ DEFAULT_CONFIG = {
     # every vehicle of the account, as car1, car2, ... (see assign_vehicles).
     "vehicles": [],
     "mqtt": {"use_local_broker": True, "host": "", "port": 1883, "username": "", "password": "",
-             "topic_prefix": "polestar/", "client_id": "polestarmqtt"},
+             "topic_prefix": "polestar/", "client_id": "polestarmqtt",
+             # TLS: port 8883 and the address the broker certificate is issued
+             # to; the CA uploaded in the web interface is config/mqtt-ca.pem.
+             "tls": False, "tls_port": 8883, "tls_host": ""},
     "polling": {"home_s": 1800, "away_s": 900, "charging_s": 300, "full_refresh_s": 3600},
     "default_mode": "away",
 }
@@ -413,14 +416,23 @@ class MqttPublisher:
             pw = decrypt(self.config_path, pw)
         except Exception:  # noqa: BLE001
             pass
+        bindir = str(Path(__file__).resolve().parent)
+        if bindir not in sys.path:
+            sys.path.insert(0, bindir)
+        import mqtttls
+        host, port, ctx = mqtttls.broker_target(self.cfg["mqtt"], b, self.config_path)
         c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=self.cfg["mqtt"].get("client_id") or "polestarmqtt")
         if b["username"]:
             c.username_pw_set(b["username"], pw)
+        if ctx:
+            c.tls_set_context(ctx)
+        elif host not in ("localhost", "127.0.0.1", "::1"):
+            log.warning("MQTT ohne TLS (%s:%s): Zugangsdaten gehen unverschlüsselt über das Netz", host, port)
         c.will_set(self.prefix + "status", "offline", retain=True)
         prefix = self.prefix
 
         def on_connect(cl, _u, _f, rc, _p=None):
-            log.info("MQTT verbunden (%s:%s) rc=%s", b["host"], b["port"], rc)
+            log.info("MQTT verbunden (%s:%s, %s) rc=%s", host, port, "TLS" if ctx else "ohne TLS", rc)
             for sub in SUBSCRIPTIONS:
                 cl.subscribe(prefix + sub)
             cl.publish(prefix + "status", "online", retain=True)
@@ -433,7 +445,7 @@ class MqttPublisher:
         c.on_message = lambda _c, _u, m: handler(m.topic, m.payload.decode(errors="replace").strip(),
                                                  bool(m.retain))
         c.reconnect_delay_set(2, 60)
-        c.connect_async(b["host"], b["port"], 30)
+        c.connect_async(host, port, 30)
         c.loop_start()
         self.client = c
 

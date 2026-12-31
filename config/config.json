@@ -14,7 +14,10 @@
     "username": "",
     "password": "",
     "topic_prefix": "polestar/",
-    "client_id": "polestarmqtt"
+    "client_id": "polestarmqtt",
+    "tls": false,
+    "tls_port": 8883,
+    "tls_host": ""
   },
   "polling": {
     "home_s": 1800,

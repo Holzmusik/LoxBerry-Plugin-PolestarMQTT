@@ -623,7 +623,30 @@ var setMsg = {
 	SET_IMAGE_ANGLE_3:  "<TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_3>",
 	SET_IMAGE_ANGLE_4:  "<TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_4>",
 	SET_IMAGE_ANGLE_5:  "<TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_5>",
-	SET_IMAGE_ANGLE_5R: "<TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_5R>"
+	SET_IMAGE_ANGLE_5R: "<TMPL_VAR POLESTAR.SET_IMAGE_ANGLE_5R>",
+	CA_NONE:       "<TMPL_VAR POLESTAR.SET_TLS_CA_NONE>",
+	CA_VALID:      "<TMPL_VAR POLESTAR.SET_TLS_CA_VALID>",
+	CA_FOR:        "<TMPL_VAR POLESTAR.SET_TLS_CA_FOR>",
+	CA_PICK:       "<TMPL_VAR POLESTAR.SET_TLS_CA_PICK>",
+	CA_STORED:     "<TMPL_VAR POLESTAR.SET_TLS_CA_STORED>",
+	CA_HOST_SET:   "<TMPL_VAR POLESTAR.SET_TLS_CA_HOST_SET>",
+	TESTING:       "<TMPL_VAR POLESTAR.SET_TLS_TESTING>",
+	TEST_OK:       "<TMPL_VAR POLESTAR.SET_TLS_TEST_OK>",
+	TEST_PLAIN:    "<TMPL_VAR POLESTAR.SET_TLS_TEST_PLAIN>"
+};
+
+// Connection test outcome (bin/mqtttls.py classify / mqtt_test).
+var setTestKind = {
+	cert_name:    "<TMPL_VAR POLESTAR.TLS_ERR_CERT_NAME>",
+	cert_unknown: "<TMPL_VAR POLESTAR.TLS_ERR_CERT_UNKNOWN>",
+	cert_expired: "<TMPL_VAR POLESTAR.TLS_ERR_CERT_EXPIRED>",
+	tls:          "<TMPL_VAR POLESTAR.TLS_ERR_TLS>",
+	refused:      "<TMPL_VAR POLESTAR.TLS_ERR_REFUSED>",
+	timeout:      "<TMPL_VAR POLESTAR.TLS_ERR_TIMEOUT>",
+	dns:          "<TMPL_VAR POLESTAR.TLS_ERR_DNS>",
+	network:      "<TMPL_VAR POLESTAR.TLS_ERR_NETWORK>",
+	auth:         "<TMPL_VAR POLESTAR.TLS_ERR_AUTH>",
+	other:        "<TMPL_VAR POLESTAR.TLS_ERR_OTHER>"
 };
 
 var setErr = {
@@ -638,6 +661,10 @@ var setErr = {
 	UI_VEHICLES_MAX:    "<TMPL_VAR POLESTAR.UI_VEHICLES_MAX>",
 	UI_ENCRYPT_FAILED:  "<TMPL_VAR POLESTAR.UI_ENCRYPT_FAILED>",
 	UI_SAVE_FAILED:     "<TMPL_VAR POLESTAR.UI_SAVE_FAILED>",
+	UI_TLS_PORT_INVALID: "<TMPL_VAR POLESTAR.UI_TLS_PORT_INVALID>",
+	UI_TLS_HOST_INVALID: "<TMPL_VAR POLESTAR.UI_TLS_HOST_INVALID>",
+	UI_CA_INVALID:      "<TMPL_VAR POLESTAR.UI_CA_INVALID>",
+	UI_LIB_MISSING:     "<TMPL_VAR POLESTAR.UI_LIB_MISSING>",
 	UI_PIN_REQUIRED:    "<TMPL_VAR POLESTAR.UI_PIN_REQUIRED>",
 	UI_POST_REQUIRED:   "<TMPL_VAR POLESTAR.UI_POST_REQUIRED>",
 	UI_UNKNOWN_ACTION:  "<TMPL_VAR POLESTAR.UI_UNKNOWN_ACTION>",
@@ -683,6 +710,11 @@ function setLoad() {
 			$("#set-allowcharge").prop("checked", !!c.allow_charge);
 			setCmdChanged();
 			$("#set-prefix").val(c.topic_prefix || "polestar/");
+			$("#set-tls").prop("checked", !!c.mqtt_tls);
+			$("#set-tls-port").val(c.mqtt_tls_port || 8883);
+			$("#set-tls-host").val(c.mqtt_tls_host || "");
+			setTlsVisibility();
+			setCaInfo();
 			$("#set-loglevel").text(data.log_level || "");
 
 			$("#set-vehicles").empty();
@@ -812,6 +844,9 @@ function setSave() {
 		allow_unlock:   $("#set-allowunlock").prop("checked"),
 		allow_charge:   $("#set-allowcharge").prop("checked"),
 		topic_prefix:   $("#set-prefix").val(),
+		mqtt_tls:       $("#set-tls").prop("checked"),
+		mqtt_tls_port:  $("#set-tls-port").val(),
+		mqtt_tls_host:  $.trim($("#set-tls-host").val() || ""),
 		vehicles:       vehicles
 	};
 
@@ -832,6 +867,88 @@ function setSave() {
 			gwStatusLine("#set-savinghint", message, "error");
 		})
 		.fail(function() { gwStatusLine("#set-savinghint", setMsg.SAVING_FAILED, "error"); });
+}
+
+// ------------------------------------------------------------ MQTT / TLS --
+
+function setTlsVisibility() {
+	$("#set-tls-block").toggle($("#set-tls").prop("checked"));
+}
+
+function setErrText(data) {
+	return (data && data.error_key && setErr[data.error_key]) || setErr.UI_AJAX_FAILED;
+}
+
+function setCaRender(data) {
+	var box = $("#set-ca-info");
+	if (!data || !data.ok) { box.text(setErrText(data)); return; }
+	if (!data.present) { box.text(setMsg.CA_NONE); $("#set-ca-remove").hide(); return; }
+	$("#set-ca-remove").show();
+	if (data.error || !(data.certs || []).length) { box.text(setErr.UI_CA_INVALID); return; }
+	box.html((data.certs || []).map(function(c) {
+		var line = gwEsc(c.subject) + " - " + setMsg.CA_VALID + " " + gwEsc(c.not_after);
+		if ((c.names || []).length) { line += " - " + setMsg.CA_FOR + " " + gwEsc(c.names.join(", ")); }
+		return line;
+	}).join("<br>"));
+}
+
+function setCaInfo() {
+	$.ajax({ url: "ajax.cgi", type: "POST", dataType: "json", data: { action: "mqtt-ca-info", secpin: accPin } })
+		.done(setCaRender)
+		.fail(function() { setCaRender(null); });
+}
+
+function setCaUpload() {
+	var file = $("#set-ca-file")[0].files[0];
+	if (!file) { gwStatusLine("#set-mqtt-test", setMsg.CA_PICK, "error"); return; }
+	var form = new FormData();
+	form.append("action", "mqtt-ca-upload");
+	form.append("secpin", accPin);
+	form.append("mqtt_tls_host", $.trim($("#set-tls-host").val() || ""));
+	form.append("cafile", file);
+	$.ajax({ url: "ajax.cgi", type: "POST", dataType: "json", data: form, processData: false, contentType: false })
+		.done(function(data) {
+			if (!data || !data.ok) { gwStatusLine("#set-mqtt-test", setErrText(data), "error"); return; }
+			$("#set-ca-file").val("");
+			var text = setMsg.CA_STORED;
+			if (data.suggested_host && !$.trim($("#set-tls-host").val() || "")) {
+				$("#set-tls-host").val(data.suggested_host);
+				text += " " + setMsg.CA_HOST_SET + " " + data.suggested_host;
+			}
+			gwStatusLine("#set-mqtt-test", text, "ok");
+			setCaRender($.extend({ present: true }, data));
+		})
+		.fail(function() { gwStatusLine("#set-mqtt-test", setErr.UI_AJAX_FAILED, "error"); });
+}
+
+function setCaRemove() {
+	$.ajax({ url: "ajax.cgi", type: "POST", dataType: "json", data: { action: "mqtt-ca-remove", secpin: accPin } })
+		.always(setCaInfo);
+}
+
+function setMqttTest() {
+	gwStatusLine("#set-mqtt-test", setMsg.TESTING, "info");
+	$.ajax({
+		url: "ajax.cgi", type: "POST", dataType: "json", timeout: 30000,
+		data: {
+			action: "mqtt-test", secpin: accPin,
+			mqtt_tls: $("#set-tls").prop("checked") ? "1" : "0",
+			mqtt_tls_port: $("#set-tls-port").val(),
+			mqtt_tls_host: $.trim($("#set-tls-host").val() || "")
+		}
+	})
+		.done(function(data) {
+			if (data && data.ok) {
+				var where = (data.host || "") + ":" + (data.port || "");
+				gwStatusLine("#set-mqtt-test", (data.tls ? setMsg.TEST_OK : setMsg.TEST_PLAIN) + " (" + where + ")", data.tls ? "ok" : "info");
+				return;
+			}
+			var text = (data && data.kind && setTestKind[data.kind]) || setErrText(data);
+			if (data && data.host) { text += " (" + data.host + ":" + data.port + ")"; }
+			if (data && data.detail) { text += " - " + data.detail; }
+			gwStatusLine("#set-mqtt-test", text, "error");
+		})
+		.fail(function() { gwStatusLine("#set-mqtt-test", setErr.UI_AJAX_FAILED, "error"); });
 }
 
 // =============================================================== UPDATE TAB

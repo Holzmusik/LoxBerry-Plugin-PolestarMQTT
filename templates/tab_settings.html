@@ -136,6 +136,41 @@
 		</div>
 
 		<div class="lb-form-row">
+			<label class="lb-checkbox"><input type="checkbox" id="set-tls" onchange="setTlsVisibility();"> <span><TMPL_VAR POLESTAR.SET_TLS></span></label>
+			<div class="lb-form-help"><TMPL_VAR POLESTAR.SET_TLS_HELP></div>
+		</div>
+		<div id="set-tls-block" style="display:none">
+			<div class="lb-form-row">
+				<label class="lb-form-label" for="set-tls-port"><TMPL_VAR POLESTAR.SET_TLS_PORT></label>
+				<div class="lb-form-field"><input class="lb-input" type="number" min="1" max="65535" id="set-tls-port" placeholder="8883"></div>
+				<div class="lb-form-help"><TMPL_VAR POLESTAR.SET_TLS_PORT_HELP></div>
+			</div>
+			<div class="lb-form-row">
+				<label class="lb-form-label" for="set-tls-host"><TMPL_VAR POLESTAR.SET_TLS_HOST></label>
+				<div class="lb-form-field"><input class="lb-input" type="text" id="set-tls-host" maxlength="253"></div>
+				<div class="lb-form-help"><TMPL_VAR POLESTAR.SET_TLS_HOST_HELP></div>
+			</div>
+			<div class="lb-form-row">
+				<label class="lb-form-label"><TMPL_VAR POLESTAR.SET_TLS_CA></label>
+				<div class="lb-form-field">
+					<div id="set-ca-info" class="ps-mono">…</div>
+					<input type="file" id="set-ca-file" accept=".pem,.crt,.cer,.der">
+					<button type="button" class="lb-btn" onclick="setCaUpload(); return false;"><TMPL_VAR POLESTAR.SET_TLS_CA_UPLOAD></button>
+					<button type="button" class="lb-btn" id="set-ca-remove" onclick="setCaRemove(); return false;"><TMPL_VAR POLESTAR.SET_TLS_CA_REMOVE></button>
+				</div>
+				<div class="lb-form-help"><TMPL_VAR POLESTAR.SET_TLS_CA_HELP></div>
+			</div>
+		</div>
+		<div class="lb-form-row">
+			<label class="lb-form-label"><TMPL_VAR POLESTAR.SET_TLS_TEST></label>
+			<div class="lb-form-field">
+				<button type="button" class="lb-btn" onclick="setMqttTest(); return false;"><TMPL_VAR POLESTAR.SET_TLS_TEST_BUTTON></button>
+				<div id="set-mqtt-test" style="display:none"></div>
+			</div>
+			<div class="lb-form-help"><TMPL_VAR POLESTAR.SET_TLS_TEST_HELP></div>
+		</div>
+
+		<div class="lb-form-row">
 			<label class="lb-form-label"><TMPL_VAR POLESTAR.SET_LOGLEVEL></label>
 			<div class="lb-form-field"><span id="set-loglevel" class="ps-mono">…</span></div>
 			<div class="lb-form-help"><TMPL_VAR POLESTAR.SET_LOGLEVEL_HELP></div>
